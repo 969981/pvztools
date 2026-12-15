@@ -87,12 +87,12 @@ def test_simplified_ambiguous_from_meta():
 # --- LEN_RANGE --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", ["w1 len 601", "w2 len 3099", "w9 len 5250", "w19 len 4500", "w20 len 5500", "w10 len 601"])
+@pytest.mark.parametrize("text", ["w1 len 601", "w2 len 3099", "w9 len 5245", "w19 len 4500", "w20 len 5500", "w10 len 601"])
 def test_len_ok(text):
     assert codes(lint(pvzt(text + "\n  PP 225 @ 25 9\n")), "LEN_RANGE") == []
 
 
-@pytest.mark.parametrize("text,wave", [("w1 len 599", 1), ("w2 len 3100", 2), ("w9 len 5251", 9), ("w20 len 5000", 20), ("w10 len 4500", 10)])
+@pytest.mark.parametrize("text,wave", [("w1 len 599", 1), ("w2 len 3100", 2), ("w9 len 5246", 9), ("w20 len 5000", 20), ("w10 len 4500", 10)])
 def test_len_bad(text, wave):
     d = only(lint(pvzt(text + "\n  PP 225 @ 25 9\n")), "LEN_RANGE")
     assert d.level == ERROR and d.wave == wave
@@ -123,7 +123,9 @@ def test_len_whole_second_rounding_tolerated():
 
 
 def test_len_constants_drive_bounds():
-    assert FINAL_WAVE_COUNTDOWN == 5500 and HUGE_WAVE_MAX_LEN == 5250 and WAVE_NATURAL_MAX == 3099
+    assert FINAL_WAVE_COUNTDOWN == 5500 and WAVE_NATURAL_MAX == 3099
+    # 5245 = (4500-5) + 750：Board::UpdateZombieSpawning 里倒计时数到 ==5 才挂红字段
+    assert HUGE_WAVE_MAX_LEN == 5245
 
 
 # --- RHYTHM_MISMATCH --------------------------------------------------------------
@@ -293,8 +295,11 @@ def test_cob_cd_uses_range_low_end():
 def test_card_cd_ice_violation_and_ok():
     bad = "w1 len 601\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw2 len 601\n  I 11 @ 2 5\n  PP 225 @ 25 9\n"
     d = only(lint(pvzt(bad, "scene: NE\n")), "CARD_CD")
-    assert d.level == ERROR and d.wave == 2 and d.op == "I" and "5000" in d.message
-    ok = "w1 len 5000\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw2 len 5000\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw3 len 601\n  I 11 @ 2 5\n  PP 225 @ 25 9\n"
+    assert d.level == ERROR and d.wave == 2 and d.op == "I" and "5001" in d.message
+    # 恰好 5000 是**不够**的：计数器从 0 上数、判定用严格大于，最小间隔为 5001
+    tight = "w1 len 5000\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw2 len 5000\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw3 len 601\n  I 11 @ 2 5\n  PP 225 @ 25 9\n"
+    assert codes(lint(pvzt(tight, "scene: NE\n")), "CARD_CD") != []
+    ok = "w1 len 5001\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw2 len 5001\n  I 11 @ 2 5\n  PP 225 @ 25 9\nw3 len 601\n  I 11 @ 2 5\n  PP 225 @ 25 9\n"
     assert codes(lint(pvzt(ok, "scene: NE\n")), "CARD_CD") == []
 
 
@@ -316,7 +321,9 @@ def test_card_cd_generic_symbol_may_use_imitater_copy():
 
 @pytest.mark.parametrize(
     "sym,gap,bad",
-    [("A", 4999, True), ("A", 5000, False), ("a", 2999, True), ("a", 3000, False), ("c", 749, True), ("c", 750, False), ("C", 749, True), ("C", 750, False)],
+    # 边界是「表值 + 1」——恰好等于表值仍违规（SeedPacket::Update 用 jle 判严格大于）
+    [("A", 5000, True), ("A", 5001, False), ("a", 3000, True), ("a", 3001, False),
+     ("c", 750, True), ("c", 751, False), ("C", 750, True), ("C", 751, False)],
 )
 def test_card_cd_per_kind(sym, gap, bad):
     # squash is written "a" here: "W" at line start is read as a wave header by the pvzt parser

@@ -356,6 +356,78 @@ def test_cheats_writes(rw):
     assert st["no_cooldown"] is True and st["sun_limit"] is False
 
 
+def test_cheats_hurry_wave(rw):
+    """The wait for the next wave is cut to a value the game still counts
+    down through (above 5, where it announces the wave)."""
+    b = rw.profile.board
+    cd = BOARD + b.countdown
+    assert rw.session.read_u32(cd) == 500
+    assert rw.cheats.hurry_wave() is True and rw.session.read_u32(cd) == 10
+    assert rw.cheats.hurry_wave() is False                       # already that short
+    rw.session.poke_u32(cd, 300)
+    assert rw.cheats.hurry_wave(2) is True and rw.session.read_u32(cd) == 6      # never at or below 5
+    # a flag wave's "huge wave" announcement is running: leave it
+    rw.session.poke_u32(cd, 300)
+    rw.session.poke_u32(BOARD + b.huge_wave_countdown, 700)
+    assert rw.cheats.hurry_wave() is False and rw.session.read_u32(cd) == 300
+    rw.session.poke_u32(BOARD + b.huge_wave_countdown, 0)
+    # the last wave is out: nothing to hurry
+    rw.session.poke_u32(BOARD + b.wave, 20)
+    assert rw.cheats.hurry_wave() is False and rw.session.read_u32(cd) == 300
+
+
+def test_cheats_hurry_wave_needs_write(ro):
+    with pytest.raises(PermissionDenied):
+        ro.cheats.hurry_wave()
+
+
+PLAYER = 0x1F000000
+
+
+def _profile_game(write=True, savedata=False, units=307):
+    """A game on the main menu (no Board) with a loaded profile."""
+    s, p = make_session(ui=1, in_level=False)
+    s.poke_u32(LAWN + p.lawn_app.player_info, PLAYER)
+    s.poke_i32(PLAYER + p.player_info.money, units)
+    return Game(s, p, write=write, savedata=savedata, foreground=False), s, p
+
+
+def test_money_reads_on_the_main_menu_and_needs_the_savedata_grant():
+    g, s, p = _profile_game()
+    assert g.money == 3070 and not g.in_level                    # the game stores tens
+    with pytest.raises(PermissionDenied) as ei:
+        g.money = 999_990
+    assert ei.value.flag == "allow_savedata" and s.read_i32(PLAYER + p.player_info.money) == 307
+    ro, s2, p2 = _profile_game(write=False, savedata=True)
+    with pytest.raises(PermissionDenied) as ei:
+        ro.money = 100
+    assert ei.value.flag == "allow_write" and ro.money == 3070
+
+
+def test_money_write_stops_at_the_game_cap():
+    from pvztools.modifier import RangeError
+    from pvztools.modifier.writes import MONEY_MAX, MONEY_MAX_UNITS, WriteError
+
+    g, s, p = _profile_game(savedata=True)
+    assert (MONEY_MAX_UNITS, MONEY_MAX) == (99_999, 999_990)
+    g.money = MONEY_MAX
+    assert s.read_i32(PLAYER + p.player_info.money) == 99_999 and g.money == 999_990
+    g.money = 0
+    assert g.money == 0
+    for bad in (MONEY_MAX + 10, -10):
+        with pytest.raises(RangeError):
+            g.money = bad
+    with pytest.raises(WriteError):
+        g.money = 15                                             # not a multiple of 10
+    assert g.money == 0
+    # no profile loaded yet: a clear error, nothing written
+    s.poke_u32(LAWN + p.lawn_app.player_info, 0)
+    with pytest.raises(Exception) as ei:
+        g.money
+    assert "PlayerInfo" in str(ei.value)
+    assert not [w for w in s.writes if w[0] == p.player_info.money]   # never wrote through a null pointer
+
+
 def test_patches_enable_and_restore_on_close(rw):
     c = rw.cheats
     c.sun_limit = True

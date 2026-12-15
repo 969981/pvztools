@@ -13,9 +13,8 @@ the 2026-08-22 incident: ui stayed 2, "dialog suspected", blind click
 fallback, process died shortly after) drives the level start from a state
 the game never reaches by itself.  Everything below is read from the
 re-plants source (``Lawn/CutScene.cpp``, ``LawnApp.cpp``, ``Lawn/Board.cpp``)
-and verified against the GOTY Steam 1.2.0.1096 decompile
-(disassembly) and the PE
-bytes of ``popcapgame1_1.2.0.1096.exe``.
+and verified against the GOTY Steam 1.2.0.1096 binary (disassembly and the
+PE bytes of ``popcapgame1_1.2.0.1096.exe``).
 
 How the intro talk works (re-plants ``CutScene.cpp``)
 -----------------------------------------------------
@@ -133,6 +132,7 @@ from .conv import Fragment, convention_for
 
 __all__ = [
     "Cutscene", "CutsceneError", "CutsceneState", "ADVANCE_DIALOG_VA", "ADVANCE_DIALOG_PROLOGUE",
+    "MAX_DIALOG_STEPS",
     "CS_TIME", "CS_DAVE_TIME", "CS_DAVE_DIALOG_START", "CS_SEED_CHOOSING", "CS_PRE_UPDATING",
     "APP_GAME_MODE", "APP_GAME_SCENE", "APP_DAVE_STATE", "APP_DAVE_MESSAGE", "SCENE_LEVEL_INTRO",
     "MODE_UPSELL", "TIME_PAN_RIGHT_END", "TIME_SEED_CHOOSER_SLIDE_ON_END", "TIME_EARLY_DAVE_ENTER_END",
@@ -177,6 +177,13 @@ TIME_SEED_CHOOSER_SLIDE_ON_END = 4250
 #: message indices whose *click* path opens a modal dialog (purchase packet
 #: slot) -- harmless with theJustSkipping=1 but listed for the report
 DIALOG_MESSAGE_INDICES = (1503, 1553)
+
+#: Upper bound on the lines skipped in one talk.  It was 10 until 2026-12-09:
+#: the talk before Adventure 5-5 (Bungee Blitz) was still going after ten
+#: skips, on line 1311 ("... Here come those idiots now!"), and the campaign
+#: stopped with the level not started.  Still a bound, so a talk that does
+#: not advance is reported instead of looped on.
+MAX_DIALOG_STEPS = 40
 
 #: GOTY Steam 1.2.0.1096 ``CutScene::AdvanceCrazyDaveDialog``
 ADVANCE_DIALOG_VA = 0x440ED0
@@ -474,7 +481,7 @@ class Cutscene:
         self._sleep(self._frame_s())
         return self.state()
 
-    def skip_dialog(self, max_steps: int = 10) -> int:
+    def skip_dialog(self, max_steps: int = MAX_DIALOG_STEPS) -> int:
         """Advance the talk one line per call until no dialog is active.
         Bounded by ``max_steps``; raises :class:`CutsceneDialogError` when a
         dialog is still active afterwards.  Returns the number of calls
@@ -492,7 +499,7 @@ class Cutscene:
         return steps
 
     def wait_ready_for_chooser(self, timeout: float = 10.0, skip: bool = True,
-                               max_steps: int = 10, step: float = 0.05) -> bool:
+                               max_steps: int = MAX_DIALOG_STEPS, step: float = 0.05) -> bool:
         """Poll until ``seed_chooser_ready`` (``mSeedChoosing`` set, no
         dialog, Dave gone).  With ``skip`` a dialog that appears meanwhile
         (a talk scheduled for ``TimeEarlyDaveEnterEnd``) is skipped, at most

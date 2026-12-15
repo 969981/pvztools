@@ -1,5 +1,9 @@
 # Research: track-corpus (2026-08-22, agent-gathered; verify before relying on)
 
+> **2026-08-25 复核**：下面 Access notes 里「知乎 403」「wiki 不可达」的结论已部分过时，
+> 知乎那三篇现在无需登录即可读，Wayback 走 https 也能用（`http://` 会超时）。
+> 见 [`track-sources.md`](track-sources.md)。本文件 140 条已并入 `data/solutions.json`。
+
 ## Access notes (affects verbatim-ness)
 - wiki.pvz1.com (124.156.143.94) and forum.pvz1.com refused/timed out from this host for the whole session. ALL wiki strings below were read from Wayback Machine snapshots of the wiki (`https://web.archive.org/web/<ts>id_/<url>`), HTML stripped with a tag-regex; strings are copied verbatim from that text (fullwidth punctuation preserved where present). `src` gives the ORIGINAL wiki URL; `arch` gives the snapshot timestamp used.
 - bilibili cv13534815 text was taken from the article-view API JSON already present in the scratchpad (`cv.json`, `data.id == 13534815`, title "节奏命名体系修正方案（2021/10/11）"); its 常用节奏一览 table is identical to the wiki mirror `攻略:节奏命名体系修正方案` except the wiki mirror adds 5 extra C-series rows (marked below).
@@ -170,7 +174,7 @@
 - Lengths list separator inside parentheses is `,` or `|` (both common), fullwidth `，` also appears; parentheses may be fullwidth `（）`; a comma may precede the parenthesis (`, (18|18)`).
 
 ## Local file paths (scratchpad)
-- Raw/converted wiki snapshots: `(local copy, not in the repo)`
+- Raw/converted wiki snapshots: （本地副本，不在仓库内）
 - 技术:节奏体系 text: `...\scratchpad\jz.txt`; cv13534815 text: `...\scratchpad\cv.txt` (JSON `cv.json`)
 - pe_经典八炮 snapshot: `...\scratchpad\pe8.html`
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import time
 from typing import Callable, List, NamedTuple, Optional, Set
 
 from .kernel32 import WinApiError, is_windows, last_error
@@ -90,6 +91,10 @@ def _user32():
         u.BringWindowToTop.argtypes = [wt.HWND]
         u.ShowWindow.restype = wt.BOOL
         u.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        u.ShowWindowAsync.restype = wt.BOOL
+        u.ShowWindowAsync.argtypes = [wt.HWND, ctypes.c_int]
+        u.IsWindowVisible.restype = wt.BOOL
+        u.IsWindowVisible.argtypes = [wt.HWND]
         u.AttachThreadInput.restype = wt.BOOL
         u.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
         u.IsIconic.restype = wt.BOOL
@@ -302,7 +307,18 @@ def focus_window(hwnd: int) -> bool:
     thread's input queue is temporarily attached to the current foreground
     window's thread (``AttachThreadInput``), the window is restored
     (``SW_RESTORE`` also un-minimises it) and raised.  Returns whether the
-    window is the foreground window afterwards."""
+    window is the foreground window afterwards.
+
+    A visible, non-minimised window is **not** passed to ``ShowWindow`` at
+    all.  Windows replaces the ``nCmdShow`` of a process's *first*
+    ``ShowWindow(…, SW_SHOW)`` call by ``STARTUPINFO.wShowWindow`` when the
+    process was launched with one -- and that applies to another process's
+    window too.  Launched hidden (PowerShell ``Start-Process -WindowStyle
+    Hidden``), the old unconditional ``SW_SHOW`` therefore *hid* the game
+    window (2026-12-07: a whole take ran against an invisible window and the
+    screen capture recorded nothing).  ``SW_RESTORE`` is not substituted;
+    a hidden window is shown through ``ShowWindowAsync``, which runs in the
+    window's own thread."""
     u = _user32()
     hwnd = int(hwnd)
     if u.GetForegroundWindow() == hwnd:
@@ -314,7 +330,14 @@ def focus_window(hwnd: int) -> bool:
     fg_tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
     attached = bool(fg_tid) and fg_tid != me and bool(u.AttachThreadInput(me, fg_tid, True))
     try:
-        u.ShowWindow(hwnd, SW_RESTORE if u.IsIconic(hwnd) else SW_SHOW)
+        if u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, SW_RESTORE)
+        elif not u.IsWindowVisible(hwnd):
+            u.ShowWindowAsync(hwnd, SW_SHOW)
+            for _ in range(20):                 # posted to the window's thread: give it up to 0.4 s
+                if u.IsWindowVisible(hwnd):
+                    break
+                time.sleep(0.02)
         u.SetForegroundWindow(hwnd)
         u.BringWindowToTop(hwnd)
     finally:

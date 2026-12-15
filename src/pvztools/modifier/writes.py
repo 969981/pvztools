@@ -19,12 +19,22 @@ from .safety import (
     CHEAT_FLAGS,
     CHEAT_FLAGS_BASE,
     GameStateError,
+    RangeError,
     Safety,
     SafetyError,
     WhitelistError,
 )
 
-__all__ = ["Writer", "Change", "WriteError", "FREEZE_COUNTDOWN_VALUE", "ZOMBIE_STATUS_DYING"]
+__all__ = ["Writer", "Change", "WriteError", "FREEZE_COUNTDOWN_VALUE", "ZOMBIE_STATUS_DYING",
+           "MONEY_MAX_UNITS", "MONEY_MAX"]
+
+#: ``PlayerInfo.mCoins`` counts in units of $10 and the game keeps it at or
+#: below 99,999, i.e. $999,990: ``Board::CompleteEndLevelSequenceForSaving``
+#: (``0x40F740``, GOTY Steam 1096 exe) adds each coin's value and then clamps
+#: (``>= 100000 -> 99999``, ``< 0 -> 0``).
+MONEY_MAX_UNITS = 99_999
+#: The same cap in dollars, as the game shows it.
+MONEY_MAX = MONEY_MAX_UNITS * 10
 
 #: Toolkit's "kill all zombies" writes status 3 (dying) into live zombies.
 ZOMBIE_STATUS_DYING = 3
@@ -187,6 +197,34 @@ class Writer:
         """Set sun (0..9990, or up to 999999 with ``sun_cap_unlock`` active)."""
         return self.set_board_field("sun", value)
 
+    # -- profile (PlayerInfo): save data, safety level "high" ---------------------------
+    def player_info(self) -> int:
+        """The loaded profile (``LawnApp.mPlayerInfo``); there from the main menu on."""
+        ptr = self.session.read_ptr(self.lawn() + self._field("lawn_app", "player_info"))
+        if not ptr:
+            raise GameStateError("PlayerInfo 指针为空：游戏还没有载入存档")
+        return ptr
+
+    def money(self) -> int:
+        """The profile's coins in dollars, as the game shows them (``mCoins * 10``)."""
+        return self._read(self.player_info() + self._field("player_info", "money"), 4, True) * 10
+
+    def set_money(self, dollars: int) -> Change:
+        """Set the profile's coins to ``dollars`` (0 .. :data:`MONEY_MAX`, in
+        steps of $10 -- the game stores tens).
+
+        Save data: needs ``Safety(allow_savedata=True)``.  The value is written
+        to the profile in memory; the game puts it into the profile file the
+        next time it saves by itself (a purchase, a finished level, quitting)."""
+        if isinstance(dollars, bool) or not isinstance(dollars, int):
+            raise WriteError("player_info.money: 值必须是整数，得到 %r" % (dollars,))
+        if not (0 <= dollars <= MONEY_MAX):
+            raise RangeError("player_info.money ($)", dollars, 0, MONEY_MAX)
+        if dollars % 10:
+            raise WriteError("player_info.money: 金币以 $10 为单位，%d 不是 10 的倍数" % dollars)
+        addr = self.player_info() + self._field("player_info", "money")
+        return self._write("player_info.money", addr, dollars // 10)
+
     def set_game_speed(self, frame_duration: int = DEFAULT_FRAME_DURATION) -> Change:
         """``lawn_app.frame_duration`` in ms per frame (10 = 1x, 5 = 2x, 20 = 0.5x)."""
         return self.set_lawn_field("frame_duration", frame_duration)
@@ -216,6 +254,49 @@ class Writer:
         start_off = self.profile.board.get("countdown_start")
         restore = self._read(self.board() + start_off, 4, True) if start_off is not None else 0
         return self._write("board.countdown", addr, max(0, restore))
+
+    # -- challenge object (Survival rounds) -------------------------------------------------
+    #: ``game_mode`` ranges where ``Challenge.endless_round`` means something,
+    #: used when the profile carries no ``gates.endless_round`` (parity §1.16):
+    #: Survival: Endless 11..15, Vasebreaker Endless 60, I, Zombie Endless 70.
+    ENDLESS_ROUND_MODES = ((11, 15), (60, 60), (70, 70))
+
+    def challenge(self) -> int:
+        """``board.challenge`` holds a *pointer* to the Challenge object."""
+        ch = self.session.read_ptr(self.board() + self._field("board", "challenge"))
+        if not ch:
+            raise GameStateError("Challenge 对象指针为空（尚未进入关卡？）")
+        return ch
+
+    def _endless_round_gate(self, action: str) -> None:
+        gate = (getattr(self.profile, "gates", None) or {}).get("endless_round") or {}
+        modes = gate.get("mode") or self.ENDLESS_ROUND_MODES
+        self.safety.require_mode(self.session, self.profile, modes, action)
+
+    def endless_round(self) -> int:
+        """Stages already completed in this endless game (see :meth:`set_endless_round`)."""
+        return self._read(self.challenge() + self._obj("challenge", "endless_round"), 4, True)
+
+    def set_endless_round(self, rounds: int) -> Change:
+        """Write ``Challenge::mSurvivalStage`` -- the number of stages already
+        completed (parity §1.16 "无尽轮数").  One Survival: Endless stage is
+        2 flags, so the game counts ``2 * rounds`` flags completed.
+
+        The value only feeds *later* decisions: ``Board::PickZombieWaves``
+        scales every wave's zombie budget with it
+        (``GetNumWavesPerSurvivalStage() * mSurvivalStage`` at ``0x40CB7C``
+        on GOTY 1096) when it builds a stage's spawn list.  The list of the
+        stage that is already on screen was built before the write, so
+        follow up with ``SpawnControl.reroll`` (``game.spawn_reroll``) to
+        get waves of the new difficulty in the current stage.
+
+        Needs ``game_ui`` 2 / 3 and an endless mode (``gates.endless_round``:
+        Survival: Endless 11..15, Vasebreaker Endless 60, I, Zombie Endless 70)."""
+        action = "set_endless_round"
+        self.safety.require_ui(self.session, self.profile, (2, 3), action)
+        self._endless_round_gate(action)
+        return self._write("objects.challenge.endless_round",
+                           self.challenge() + self._obj("challenge", "endless_round"), rounds)
 
     # -- cheat flags -----------------------------------------------------------------
     def cheat_flag_addr(self, name: str) -> int:

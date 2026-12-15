@@ -203,9 +203,10 @@ def test_cobs_listing():
     assert [(c.index, c.row, c.col, c.state) for c in cobs] == [
         (2, 3, 1, COB_READY), (3, 4, 1, COB_ARMING), (4, 5, 3, COB_LOADING)]
     assert cobs[0].ready and cobs[0].countdown == 0
-    assert cobs[1].countdown == 1200 + 475 and cobs[1].state_name == "arming"
-    assert cobs[2].countdown == 175
-    assert str(cobs[1]) == "#3 (4,1) arming ~1675 cs"
+    # arming -> ready = state_countdown + the 125 cs loading animation (measured live 2026-12-07)
+    assert cobs[1].countdown == 1200 + 125 and cobs[1].state_name == "arming"
+    assert cobs[2].countdown == 125
+    assert str(cobs[1]) == "#3 (4,1) arming ~1325 cs"
 
 
 def test_fire_cob_emits_push_y_push_x_call():
@@ -390,7 +391,7 @@ def test_cli_cobs_and_fire_with_fake_game(monkeypatch, capsys):
     monkeypatch.setattr(game_mod, "attach", fake_attach)
     assert main(["cobs"]) == EXIT_OK
     out = capsys.readouterr().out
-    assert "cobs: 2" in out and "ready" in out and "575" in out
+    assert "cobs: 2" in out and "ready" in out and "225" in out      # arming: state_countdown 100 + 125
     assert main(["fire", "3", "1", "2", "8.75", "--remote", "--yes"]) == EXIT_OK
     out = capsys.readouterr().out
     assert "已发炮 #2" in out and "707" in out and "37 -> 38" in out

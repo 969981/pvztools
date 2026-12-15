@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+import os
 from pathlib import Path
 
 import pytest
@@ -21,9 +22,8 @@ from pvztools.schema.lineup import (
 
 ROOT = Path(__file__).resolve().parent.parent
 ARRAYDESIGN = ROOT / "docs" / "research" / "arraydesign-lineups.json"
-FIXTURES = Path(
-    r"(local copy, not in the repo)"
-)
+# 外部对照用的夹具（pvztoolkit 的 lineup 数据，不随仓库分发）：设 PVZTOOLS_FIXTURES 指向它们所在的目录才跑
+FIXTURES = Path(os.environ.get("PVZTOOLS_FIXTURES", "") or "__no_fixtures__")
 
 # research doc test vectors
 CODE_A = "LI43NMQIfe3BVVEc+sHIXUAPX7dvSCBUt1TS1OE8dn9XgraGkdQ1ZlSKiEUaVw=="

@@ -4,7 +4,7 @@
 > **性质**：纯事实盘点（控件、机制、地址符号、版本门控），供 `docs/parity-pvztoolkit.md` 做对等矩阵。本文件只记录"它做了什么、怎么做"，不含我方设计决定；偏移/地址是事实，不构成代码移植。
 > 配套：`docs/research/pvztoolkit-addresses.json`（14 个构建的完整地址表，字段名沿用 `inc/data.h` 标识符）。
 
-源码: `(local copy, not in the repo)`
+源码: （本地副本，不在仓库内）
 关键文件: `src/window.cpp` (界面/标签/提示), `src/toolkit.cpp` (按钮回调), `src/pvz.cpp` + `inc/pvz.h` (修改实现), `src/data.cpp` + `inc/data.h` (各版本地址表), `src/code.cpp` (远程汇编注入), `src/lineup.cpp` (阵型编码), `src/pak.cpp` (PAK 打包解包), `src/main.cpp` (启动/热键/定时查找)。
 
 ---

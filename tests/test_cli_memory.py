@@ -125,6 +125,30 @@ def test_mod_speed_and_no_cooldown(fake_game, capsys):
         main(["mod", "no-cooldown", "maybe", "--write", "--yes"])
 
 
+def test_mod_money_on_the_main_menu(fake_game, capsys):
+    """Coins are profile data: a second flag, and no level needed."""
+    from test_game_api import LAWN
+
+    player = 0x1F000000
+    s, p = fake_game["make"](ui=1, in_level=False)
+    s.poke_u32(LAWN + p.lawn_app.player_info, player)
+    s.poke_i32(player + p.player_info.money, 307)
+    assert main(["mod", "money", "max", "--write", "--yes"]) == EXIT_ERROR
+    assert "--savedata" in capsys.readouterr().err
+    assert main(["mod", "money", "max", "--write", "--savedata"]) == EXIT_ERROR
+    assert "--yes" in capsys.readouterr().err
+    assert main(["mod", "money", "lots", "--write", "--savedata", "--yes"]) == EXIT_ERROR
+    assert s.read_i32(player + p.player_info.money) == 307            # nothing written so far
+    capsys.readouterr()
+    assert main(["mod", "money", "max", "--write", "--savedata", "--yes"]) == EXIT_OK
+    assert "money $3070 -> $999990" in capsys.readouterr().out
+    assert s.read_i32(player + p.player_info.money) == 99_999
+    assert main(["mod", "money", "5000", "--write", "--savedata", "--yes"]) == EXIT_OK
+    assert s.read_i32(player + p.player_info.money) == 500
+    assert main(["mod", "money", "1000000", "--write", "--savedata", "--yes"]) == EXIT_GAME    # over the game's cap
+    assert s.read_i32(player + p.player_info.money) == 500
+
+
 def test_mod_patch_kept_after_exit(fake_game, capsys):
     s, p = fake_game["session"], None
     from pvztools.addr import profile_for_stamp

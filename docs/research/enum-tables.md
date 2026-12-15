@@ -13,7 +13,12 @@ All three independent sources (AvZ, PvZ-Emulator, re-plants) agree on every ID b
 
 ## 1. PlantType / SeedType 0..48
 
-Cost = sun; CD = seed recharge in cs (centiseconds, game ticks at 100/s: 750=7.5s, 3000=30s, 5000=50s). Cost/CD columns are identical in PvZ-Emulator `plant::COST_TABLE`/`CD_TABLE` (48 entries, idx 0..47) and re-plants `gPlantDefs.mSeedCost/mRefreshTime`. Imitater (48) is only in `gPlantDefs` (cost 0, CD 750 — note the in-game imitater card is priced/recharged by the imitated plant, see unknowns). CN name = AvZ long name; short = AvZ short alias.
+Cost = sun; CD = seed recharge in cs (centiseconds, game ticks at 100/s: 750=7.5s, 3000=30s, 5000=50s). Cost/CD columns are identical in PvZ-Emulator `plant::COST_TABLE`/`CD_TABLE` (48 entries, idx 0..47) and re-plants `gPlantDefs.mSeedCost/mRefreshTime`.
+**⚠️ 2026-08-29 更正**：我们据此录进 `timing.CARD_CD` 的 CD 值曾有 **20 项是错的**（把快速冷却的植物记成了 3000）。
+直接从年度版 1.2.0.1096 的 `gPlantDefs.mRefreshTime`（基址 `0x00726978`，stride `0x24`，字段 `+0x14`）逐项 dump，
+全表只有三档 `{750: 27, 5000: 12, 3000: 10}`——真正 30 秒的只有坚果/土豆雷/魅惑菇/窝瓜/缠绕水草/高坚果/海蘑菇/照明蘑菇/南瓜/万寿菊 这 10 种。
+**下面表格的 CD 列若与 `timing.CARD_CD` 冲突，以 `timing.CARD_CD` 为准**（它有 `tests/test_card_cd_table.py` 直读 exe 的交叉校验）。
+另：表里模仿者(48)那行是 750，但模仿卡实际用**被模仿植物**的 CD（`GetRefreshTime` @0x0046e3a0）。 Imitater (48) is only in `gPlantDefs` (cost 0, CD 750 — note the in-game imitater card is priced/recharged by the imitated plant, see unknowns). CN name = AvZ long name; short = AvZ short alias.
 
 | ID | Original enum (SeedType) | AvZ enum | English | 中文 (AvZ) | 简称 | Cost | CD |
 |---|---|---|---|---|---|---|---|
