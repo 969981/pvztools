@@ -23,7 +23,18 @@ from .ast import (
     Track,
     Wave,
 )
+from .fromlineup import context_for_lineup, cob_positions, ice_slots, fodder_rows
 from .expand import Action, ExpandContext, Plan, expand
+from .reuse import (
+    ReuseReport,
+    check_reuse,
+    cob_effect_times,
+    groups_needed,
+    reuse_efficiency,
+    reuse_window,
+    usage_gaps,
+)
+from .season import SeasonConfig, SeasonPlan, SeasonWave, expand_season
 from .jsonio import from_dict, from_json, to_dict, to_json
 from .lint import lint
 from .pvzt import dump_pvzt, parse_pvzt
@@ -53,6 +64,21 @@ __all__ = [
     "dump_pvzt",
     "lint",
     "expand",
+    "context_for_lineup",
+    "cob_positions",
+    "ice_slots",
+    "fodder_rows",
+    "expand_season",
+    "ReuseReport",
+    "check_reuse",
+    "cob_effect_times",
+    "groups_needed",
+    "reuse_efficiency",
+    "reuse_window",
+    "usage_gaps",
+    "SeasonConfig",
+    "SeasonPlan",
+    "SeasonWave",
     "ExpandContext",
     "Plan",
     "Action",

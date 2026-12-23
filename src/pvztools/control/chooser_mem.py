@@ -641,6 +641,31 @@ class MemoryChooser:
         except Exception:
             return False
 
+    def _survival_repick(self, chooser: int) -> bool:
+        """``CutScene::IsSurvivalRepick`` (``0x43ECC0``, GOTY 1096 exe): a
+        Survival mode (1..15) whose stage counter -- ``[board + challenge] +
+        endless_round``, the rounds already completed -- is above zero.
+
+        Only then does *Let's Rock!* skip the sun and pool warnings; the
+        first chooser of a **new** Survival game still asks.  Until
+        2026-12-10 every Survival chooser was treated as a repick: a new
+        Endless game started with no sun producer in the bank, the warning
+        opened inside the remote call and the game deadlocked (it had to be
+        closed).  When the counter cannot be read the answer is ``False``,
+        i.e. the warnings are assumed to apply."""
+        if self.game_mode() not in MODE_SURVIVAL_RANGE:
+            return False
+        ch_off = self.profile.board.get("challenge")
+        lay = (getattr(self.profile, "objects", None) or {}).get("challenge")
+        stage_off = lay.fields.get("endless_round") if lay is not None else None
+        if ch_off is None or stage_off is None:
+            return False
+        try:
+            chal = self._u32(self.board(chooser) + int(ch_off))
+            return bool(chal) and self._i32(chal + int(stage_off)) > 0
+        except Exception:  # noqa: BLE001 -- unreadable: the safe side
+            return False
+
     def missing_for_start(self, bank: Optional[Sequence[int]] = None) -> List[Tuple[str, Tuple[int, ...]]]:
         """Mirror of every ``OnStartButton`` repick warning: ``(reason,
         candidates)`` for each unmet requirement, where any one candidate
@@ -660,9 +685,14 @@ class MemoryChooser:
         first = self._first_time_adventure()
         if first and self.level(ch) == 11:
             need("4-1 首通需要小喷菇", (PUFFSHROOM,))
-        if mode != MODE_LAST_STAND and mode not in MODE_SURVIVAL_RANGE:
+        # OnStartButton 0x493C70: both warnings are skipped only on a Survival
+        # *repick* (rounds completed > 0), not in Survival as such.  The exe
+        # asks the pool question only when the sun one did not come up; asking
+        # for both here is the superset that keeps every dialog away.
+        repick = self._survival_repick(ch)
+        if mode != MODE_LAST_STAND and not repick:
             need("缺少产阳光植物", SUN_PRODUCERS)
-        if self.scene(ch) in SCENES_POOL and mode not in MODE_SURVIVAL_RANGE:
+        if self.scene(ch) in SCENES_POOL and not repick:
             need("泳池场景缺少荷叶 / 海蘑菇 / 缠绕海草", POOL_PLANTS)
         if self.scene(ch) in SCENES_ROOF and self.available(FLOWER_POT) is not False:
             need("屋顶场景缺少花盆", (FLOWER_POT,))
@@ -673,6 +703,7 @@ class MemoryChooser:
                 need("向日葵艺术需要 %s" % plant_label(t), (t,))
         if self._flyers_coming(ch) and not self._fly_protection_planted():
             need("有气球僵尸：需要香蒲 / 仙人掌 / 三叶草", FLYER_PLANTS)
+        # CheckSeedUpgrade 0x493A90 returns at once in every Survival mode
         if mode not in MODE_SURVIVAL_RANGE:
             for up, base in UPGRADE_BASE.items():
                 if up in have and base not in have:
@@ -698,8 +729,22 @@ class MemoryChooser:
             if cand is None:
                 raise ChooserError("选卡：%s，但候选 %s 都不可选" % (reason, list(cands)))
             if self.seeds_in_bank(ch) >= size:
-                victim = next((t for t in reversed(self.bank(ch)) if t not in required
-                               and not self.chosen_seeds(ch)[t].crazy_dave), None)
+                # The seed that makes room must not be one an already-met
+                # requirement rests on.  Seen live 2026-12-09 on Adventure 4-3
+                # (fog, 8 slots, balloons): the last seed in the bank was the
+                # Lily Pad, it was swapped for a Cactus, and the start then
+                # failed on "泳池场景缺少荷叶 / 海蘑菇 / 缠绕海草".  So try each
+                # candidate against the full rule set first.
+                bank_now = list(self.bank(ch))
+                open_reasons = {r for r, _ in missing} - {reason}
+                victim = None
+                for t in reversed(bank_now):
+                    if t in required or self.chosen_seeds(ch)[t].crazy_dave:
+                        continue
+                    trial = [x for x in bank_now if x != t] + [cand]
+                    if {r for r, _ in self.missing_for_start(bank=trial)} <= open_reasons:
+                        victim = t
+                        break
                 if victim is None:
                     raise ChooserError("选卡：%s，卡槽已满且没有可替换的卡" % reason)
                 warnings.warn("选卡：%s，卡槽已满，用 %s 换下 %s" % (reason, plant_label(cand), plant_label(victim)))

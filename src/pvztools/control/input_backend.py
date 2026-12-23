@@ -360,11 +360,13 @@ class InputBackend:
         self._clicks([(int(x), int(y))])
         return int(x), int(y)
 
-    def plant_card(self, slot_or_plant: SlotOrPlant, row: int, col: int, imitater: bool = False) -> Any:
+    def plant_card(self, slot_or_plant: SlotOrPlant, row: int, col: int, imitater: bool = False,
+                   asleep: bool = False) -> Any:
         """Click the card then the cell.  Refuses when the card is not
         usable (cooldown / sun) -- the game would ignore the click and the
         cell click would become a stray click.  ``imitater=True`` prefers
-        the Imitater copy of the card."""
+        the Imitater copy of the card.  ``asleep`` needs nothing here: a card
+        planted by click sleeps on a day scene by itself."""
         action = "种卡 %r -> (%s,%s)" % (slot_or_plant, row, col)
         self._require(action)
         seed = self.find_slot(slot_or_plant, imitater=imitater)

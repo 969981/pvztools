@@ -1095,6 +1095,17 @@
         }
       ],
       "level": "low"
+    },
+    "no_achievements": {
+      "sites": [
+        {
+          "rva": "0x5bc00",
+          "on": "c20800",
+          "off": "6aff68",
+          "source": "disassembly: ReportAchievement::GiveAchievement entry -> ret 8"
+        }
+      ],
+      "level": "low"
     }
   },
   "functions": {
@@ -1268,6 +1279,26 @@
       "rva": "0x54b00",
       "conv": "goty.show_seed_chooser",
       "source": "decompile: LawnApp::ShowSeedChooserScreen (this=ESI)"
+    },
+    "lawn_app_kill_game_selector": {
+      "rva": "0x54720",
+      "conv": "goty.lawn_app_kill_game_selector",
+      "source": "disassembly: LawnApp::KillGameSelector (this=ESI, ret); in-game caller GameSelector::Update 0x44FA43"
+    },
+    "lawn_app_pre_new_game": {
+      "rva": "0x541d0",
+      "conv": "goty.lawn_app_pre_new_game",
+      "source": "disassembly: LawnApp::PreNewGame (this=ESI, push lookForSavedGame, push gameMode, ret 8); in-game caller GameSelector::Update 0x44FA82"
+    },
+    "init_zombie_waves": {
+      "rva": "0xe010",
+      "conv": "goty.init_zombie_waves",
+      "source": "disassembly: Board::InitZombieWaves (this=EAX, ret); in-game caller Board::InitLevel 0x40E46D"
+    },
+    "open_vase": {
+      "rva": "0x2d6b0",
+      "conv": "goty.open_vase",
+      "source": "disassembly: Challenge::ScaryPotterOpenPot (push gridItem, push challenge, ret 8); in-game callers 0x42D378, 0x42DA17, Zombie::UpdateZombieGargantuar 0x53B602"
     }
   },
   "extra": {},

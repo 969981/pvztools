@@ -12,7 +12,8 @@ from typing import List, Optional, Tuple
 # 场景顺序与中文名（与 lineups_default.SCENES 一致）
 SCENES: Tuple[str, ...] = ("PE", "DE", "NE", "FE", "RE", "ME")
 SCENE_ZH = {
-    "PE": "泳池", "DE": "黑夜", "NE": "月夜", "FE": "前院", "RE": "屋顶", "ME": "雾夜",
+    "DE": "前院白天", "NE": "前院黑夜", "PE": "泳池白天",
+    "FE": "雾夜", "RE": "屋顶白天", "ME": "月夜屋顶",
 }
 
 
@@ -92,4 +93,4 @@ def scene_rows(scene: str) -> int:
 
         return int(Scene.from_code(scene).rows)
     except Exception:  # noqa: BLE001
-        return 6 if scene in ("PE", "NE") else 5
+        return 6 if scene in ("PE", "FE") else 5

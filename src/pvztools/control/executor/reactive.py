@@ -82,10 +82,12 @@ __all__ = ["ReactiveRunner", "ReactiveLog", "LogEntry", "build_view", "ReactiveE
 #: ticks within which an identical plant / shovel decision is not repeated
 DEFAULT_PLANT_DEBOUNCE_CS = 50
 
-#: Cob cannon arming: ``state_countdown`` + loading animation (source-map §6.3).
+#: Cob cannon arming: ``state_countdown`` + the 125 cs loading animation
+#: (measured live 2026-12-07; see ``control.actions.COB_CHARGE_CS`` for the
+#: whole cycle: firing 350 + arming 3000 + loading 125 = 3475).
 COB_ARMING, COB_LOADING, COB_FIRING = 35, 36, 38
-COB_CHARGE_CS = 475
-COB_LOADING_CS = 175
+COB_CHARGE_CS = 125
+COB_LOADING_CS = 125
 
 
 class ReactiveError(RuntimeError):

@@ -336,7 +336,8 @@ def test_build_view_fallback_wave_hp_from_zombies():
     zs = [Z(0, 1, 700.0, 2, 100, 370, 2), Z(1, 2, 700.0, 2, 100, 270, 1), Z(2, 2, 700.0, 2, 50, 50, 2, dead=True)]
     v = build_view(board, [FakePlant(0, 0, 0, COB, 35, 100)], [], zs, wave_time=50)
     assert v.wave_hp == 370 and len(v.zombies) == 2
-    assert v.cobs[0].ready_in == 575 and v.cobs[0].row == 1 and not v.cobs[0].ready
+    # arming: state_countdown 100 + the 125 cs loading animation
+    assert v.cobs[0].ready_in == 225 and v.cobs[0].row == 1 and not v.cobs[0].ready
 
 
 def test_reactive_log_drops_waits_when_asked():

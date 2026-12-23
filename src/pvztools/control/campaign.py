@@ -26,6 +26,12 @@ Each iteration reads ``game.ui`` and advances the state machine:
   八炮 lineup (``lineup=`` overrides it for every level), then collect the
   level-end award and continue past the award screen.
 
+``Campaign(game, brute=True)`` does not play the levels, it clears them:
+nothing is planted or fired, every zombie is marked dying as it shows up and
+the wait between waves is cut short (:func:`pvztools.control.play._brute_loop`).
+The menus, the seed chooser and the award screens are handled as above.  It is
+for getting a save past levels; Adventure only.
+
 Every level becomes a :class:`~pvztools.control.play.LevelReport`; the run
 returns a :class:`CampaignReport` that aggregates them
 (:meth:`CampaignReport.to_markdown` / :meth:`CampaignReport.to_json`).  A
@@ -40,10 +46,17 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from .play import (DEFAULT_SEEDS, LevelReport, UI_AWARD, UI_CHOOSER, UI_LEVEL, UI_MENU,
+from .play import (DEFAULT_SEEDS, LevelReport, UI_AWARD, UI_CHOOSER, UI_LEVEL, UI_LOST, UI_MENU,
                    default_lineup, play_one_level)
 
-__all__ = ["Campaign", "CampaignReport", "classify"]
+__all__ = ["Campaign", "CampaignReport", "classify", "TRY_AGAIN_POINT"]
+
+#: The "Try Again" button of the GAME OVER dialog, as a point of the game's
+#: 800x600 picture.  Measured on a screenshot of the GOTY Steam 1096 English
+#: build on 2026-12-09 (Adventure 5-5 lost): the button spans x 290-494,
+#: y 348-386.  Adventure only -- other modes add lines to the dialog, which
+#: moves the button.
+TRY_AGAIN_POINT = (392, 367)
 
 
 # --------------------------------------------------------------------------- classify
@@ -135,7 +148,12 @@ def _plantable(cls: Any) -> bool:
     if getattr(cls, "plantable", True) is False:
         return False
     kind = _kind_name(cls)
-    if kind is not None and str(kind).lower() in _NON_PLANTABLE_KINDS:
+    name = str(kind).lower() if kind is not None else ""
+    if name == "vasebreaker" and getattr(cls, "plantable", None) is True and _is_adventure(cls):
+        # Adventure 4-5 only: the level runner places the lineup and opens
+        # every vase (play._open_vases).  The puzzle-mode stages stay refused.
+        return True
+    if name in _NON_PLANTABLE_KINDS:
         return False
     return True
 
@@ -268,6 +286,8 @@ class Campaign:
                  lineup: Any = None, cycle: float = 869, seeds: Optional[Sequence[Any]] = None,
                  foreground: bool = True, collect: bool = True, quiet: bool = False,
                  wait_ui_s: float = 20.0, settle_s: float = 0.5, max_iters: Optional[int] = None,
+                 level_end_wait_s: float = 30.0, retry_wait_s: float = 300.0,
+                 brute: bool = False, click_try_again: bool = False,
                  sleep: Optional[Callable[[float], None]] = None,
                  clock: Optional[Callable[[], float]] = None,
                  classify: Optional[Callable[[Any], Any]] = None,
@@ -288,6 +308,14 @@ class Campaign:
         self.quiet = bool(quiet)
         self.wait_ui_s = float(wait_ui_s)
         self.settle_s = float(settle_s)
+        self.level_end_wait_s = float(level_end_wait_s)
+        self.retry_wait_s = float(retry_wait_s)
+        #: do not play the levels, clear them: every zombie is marked dying as
+        #: it shows up (play._brute_loop).  Adventure only.
+        self.brute = bool(brute)
+        #: a run that starts on the GAME OVER dialog clicks "Try Again" itself
+        #: instead of waiting for a person (:meth:`_try_again`)
+        self.click_try_again = bool(click_try_again)
         self.max_iters = max_iters
         self._sleep = sleep or time.sleep
         self._clock = clock or time.monotonic
@@ -298,6 +326,7 @@ class Campaign:
         self._cutscene_factory = cutscene_factory
         self._collector_factory = collector_factory
         self._menu: Any = None
+        self._needs_user = ""
         self.report = CampaignReport(target=self.count, auto=self.auto)
 
     # -- helpers ---------------------------------------------------------------------
@@ -387,6 +416,24 @@ class Campaign:
                 self.game.window.bring_to_foreground()
             except Exception as exc:  # noqa: BLE001 -- cosmetic
                 self._note("bring_to_foreground: %s" % exc)
+        self._keep_running()
+
+    def _keep_running(self) -> None:
+        """The game pauses whenever its window loses focus, and during a run
+        of several levels the user will click somewhere else (seen live
+        2026-12-09: the user typed in another window and Adventure 3-10 sat
+        paused).  Keep it ticking with the ``background_running`` patch, as
+        :meth:`PlaySession.prepare_window` does; :meth:`_release` turns it
+        off again at the end of the run."""
+        for obj in (getattr(self.game, "window", None), self.game):
+            pm = getattr(obj, "patches", None) or getattr(obj, "_patches", None)
+            if pm is None or not callable(getattr(pm, "enable", None)):
+                continue
+            try:
+                pm.enable("background_running")
+            except Exception as exc:  # noqa: BLE001 -- no patch grant / unknown build: run anyway
+                self._note("background_running not enabled: %s" % exc)
+            return
 
     def _choose(self) -> bool:
         """``ui 2`` -> ``ui 3``: skip the Crazy Dave talk, then memory-choose
@@ -400,25 +447,116 @@ class Campaign:
                 cs.wait_ready_for_chooser(self.wait_ui_s)
             except Exception as exc:  # noqa: BLE001 -- best effort; the chooser re-checks
                 self._note("cutscene: %s" % exc)
+        if self._ui() == UI_LEVEL:
+            # a level without a seed chooser (conveyor belt, Vasebreaker ...):
+            # the intro pan ended and the level started by itself
+            self._note("no seed chooser: the level started by itself")
+            return True
         ch = self._chooser()
-        return bool(ch.select_and_start(self.seeds, wait=self.wait_ui_s))
+        try:
+            return bool(ch.select_and_start(self.seeds, wait=self.wait_ui_s))
+        except Exception as exc:  # noqa: BLE001
+            # same case, caught a moment later: the ui left 2 for 3 between the
+            # check above and the chooser's own (seen live 2026-12-09 on 3-10,
+            # a conveyor level: "需要在选卡界面，现在 game_ui=3")
+            if self._ui() == UI_LEVEL:
+                self._note("no seed chooser: the level started by itself (%s)" % exc)
+                return True
+            # a real chooser failure: stop the run with a reason instead of a traceback
+            self._note("chooser: %s" % exc)
+            return False
+
+    def _try_again(self, attempts: int = 8, gap_s: float = 2.5) -> bool:
+        """Click the GAME OVER dialog's "Try Again" button; ``True`` once the
+        ui has left the lost screen.
+
+        It is a mouse click posted to the game window (the same input the
+        seed chooser uses), so the game handles it on its own thread, in its
+        own message loop -- not a remote call into a routine that opens a
+        screen and waits, which is what crashed the game on 2026-12-09.  The
+        dialog only appears some seconds after the level is lost; a click
+        before that lands on the cut-scene and does no harm, hence the
+        repeats.
+
+        The clicks alternate between two readings of the point: mapped
+        through the window's logical-to-physical calibration, and posted as
+        the game's own pixels.  The calibration cannot be measured here (the
+        modal dialog keeps mouse moves from the Board), and when the game
+        window and this process differ in DPI awareness the two readings
+        differ.  The wrong one lands on the dialog's body or, being modal,
+        outside it: nothing happens.  The event says which one worked.
+
+        ``False`` when there is no window to click or nothing happened: the
+        caller then waits for a person."""
+        win = getattr(self.game, "window", None)
+        mapped = getattr(win, "click_logical", None)
+        as_posted = getattr(win, "click_client", None)
+        ways = [(name, fn) for name, fn in (("mapped", mapped), ("as posted", as_posted)) if callable(fn)]
+        if not ways or not _is_adventure(self._classify()):
+            return False
+        for n in range(int(attempts)):
+            name, click = ways[n % len(ways)]
+            try:
+                click(TRY_AGAIN_POINT[0], TRY_AGAIN_POINT[1], move=True)
+            except Exception as exc:  # noqa: BLE001 -- no input grant / window gone
+                self._note("try again: %s" % exc)
+                return False
+            if self._wait_leave(UI_LOST, gap_s) != UI_LOST:
+                self._emit({"event": "try_again", "clicks": n + 1, "coords": name})
+                self._note("try again: click %d (%s) left the lost screen" % (n + 1, name))
+                return True
+        self._note("try again: %d clicks at (%d, %d) did nothing" % ((int(attempts),) + TRY_AGAIN_POINT))
+        return False
+
+    def _playable(self, cls: Any) -> bool:
+        """Whether the run goes on with this level.  ``brute`` plants nothing,
+        so the seed bank and the level's own rules do not matter -- but it is
+        kept to Adventure: in a puzzle such as I, Zombie the zombies on the
+        board are the player's own."""
+        if self.brute:
+            return _is_adventure(cls)
+        return _plantable(cls)
 
     def _play_level(self, scene: Optional[str]) -> LevelReport:
         name = self.lineup if self.lineup is not None else default_lineup(scene or "")
+        # a scene default may be adapted to the level (roof: Umbrella Leaves
+        # and Winter Melons); a lineup the caller asked for is left as it is
         lr = self._play_level_fn(self.game, lineup=name, cycle=self.cycle, collect=self.collect,
                                  foreground=self.foreground, on_event=self.on_event,
                                  sleep=self._sleep, clock=self._clock,
-                                 collector_factory=self._collector_factory)
+                                 collector_factory=self._collector_factory,
+                                 reinforce=self.lineup is None, aim_leaks=True, brute=self.brute)
         return lr
 
-    def _post_level(self) -> None:
+    def _post_level(self) -> bool:
         """Collect the level-end award (the strict loop already grabs it while
-        ``ui == 3``), then continue past the award screen."""
-        if self._ui() == UI_AWARD:
+        ``ui == 3``), then continue past the award screen.
+
+        The level runner returns as soon as the board reports
+        ``level_complete``; the game then stays on ``ui 3`` for a few more
+        seconds while the award flies up and the screen fades, and only then
+        shows the award screen.  Wait for that (bounded) before deciding --
+        otherwise the loop would see ``ui 3`` again and count the finished
+        level a second time, and a ``count``-limited run would walk away
+        with the award screen still up (seen live 2026-12-09 on 3-8).
+
+        Returns ``False`` when the ui never left the level."""
+        if self._ui() == UI_LEVEL:
+            self._wait_leave(UI_LEVEL, self.level_end_wait_s)
+        ui = self._ui()
+        if ui == UI_LEVEL:
+            self._note("level end: ui still 3 after %.0fs" % self.level_end_wait_s)
+            return False
+        if ui == UI_AWARD:
             try:
                 self.menu.award_continue(wait=self.wait_ui_s)
             except Exception as exc:  # noqa: BLE001 -- report, never retry
                 self._note("award_continue: %s" % exc)
+                if type(exc).__name__ == "AwardNeedsUser":
+                    # Continue leads into the shop / the Zen Garden tutorial:
+                    # a person has to click it (menu.AWARD_FOLLOWUPS)
+                    self._needs_user = str(exc)
+        return True
 
     def _release(self) -> List[str]:
         done: List[str] = []
@@ -439,6 +577,7 @@ class Campaign:
         r = self.report
         self._prepare_window()
         it = 0
+        tried_again = False
         max_iters = int(self.max_iters) if self.max_iters is not None else self.count * 12 + 40
         try:
             while True:
@@ -455,9 +594,27 @@ class Campaign:
                         self.menu.award_continue(wait=self.wait_ui_s)
                     except Exception as exc:  # noqa: BLE001
                         self._note("award_continue: %s" % exc)
-                        r.stop = "award_continue failed"
+                        r.stop = ("奖励界面要手动点过去 (the award screen needs a person)"
+                                  if type(exc).__name__ == "AwardNeedsUser" else "award_continue failed")
                         break
                     self._wait_leave(UI_AWARD)
+                    continue
+                if ui == UI_LOST:
+                    # "The zombies ate your brains": the game sits on its
+                    # try-again dialog.  A person clicks that; wait for it and
+                    # take the level over from its first second, rather than
+                    # start after it has run unattended (a level without a
+                    # seed chooser begins at once).  With ``click_try_again``
+                    # the run clicks the button itself, once, and falls back
+                    # to waiting when that does nothing.
+                    if self.click_try_again and not tried_again:
+                        tried_again = True
+                        if self._try_again():
+                            continue
+                    self._emit({"event": "waiting", "for": "try again", "seconds": self.retry_wait_s})
+                    if self._wait_leave(UI_LOST, self.retry_wait_s) == UI_LOST:
+                        r.stop = "关卡失败界面没有人点「再试一次」 (nobody clicked try again)"
+                        break
                     continue
                 if ui == UI_MENU:
                     new = self.menu.start_adventure(wait=self.wait_ui_s)
@@ -467,7 +624,7 @@ class Campaign:
                     continue
                 if ui in (UI_CHOOSER, UI_LEVEL):
                     cls = self._classify()
-                    if not _plantable(cls):
+                    if not self._playable(cls):
                         r.skipped = _skip_info(cls, ui)
                         r.stop = "非冒险 / 不可布阵关卡 (non-adventure level)"
                         self._emit({"event": "skip", **r.skipped})
@@ -486,7 +643,12 @@ class Campaign:
                     if not lr.ok:
                         r.stop = "关卡未完成 (level result: %s)" % lr.result
                         break
-                    self._post_level()
+                    if not self._post_level():
+                        r.stop = "关卡结束后界面没有离开关卡 (ui still 3 after the level)"
+                        break
+                    if self._needs_user:
+                        r.stop = "奖励界面要手动点过去 (the award screen needs a person)"
+                        break
                     self._wait_next_state()
                     continue
                 r.skipped = {"reason": "未知界面 (unknown ui %d)" % ui, "ui": ui}

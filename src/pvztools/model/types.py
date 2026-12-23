@@ -50,7 +50,13 @@ __all__ = [
 #: (re-plants ``ZOMBIE_WAVE_CUTSCENE``); they never belong to a wave.
 ZOMBIE_WAVE_CUTSCENE = -1
 
-#: Spawn list geometry: 20 waves x 50 int32 slots, -1 == empty.
+#: Spawn list geometry. ⚠️ 物理数组其实是 ``int[100][50]``（``board+0x6cc``，
+#: 长 0x4E20 = 20000 字节，其后紧接 ``board+0x54ec = mZombieAllowed[34]``）；
+#: 生存/无尽只用前 20 行（``Board::PickZombieWaves`` @0x0040c7d0 置
+#: ``mNumWaves = 0x14``），非生存模式 ``mNumWaves`` 可达 40。
+#: 只**读**前 20 行是安全的，但不要按 20 行去分配或写入。
+#: 每行 50 是**槽位上限**而非固定条数：填充循环是
+#: ``while (points > 0 && slot < 0x32)``，填完写 -1 作结束符。
 SPAWN_WAVES = 20
 SPAWN_PER_WAVE = 50
 SPAWN_EMPTY = -1

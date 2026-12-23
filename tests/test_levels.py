@@ -91,6 +91,17 @@ def test_conveyor_adventure_bowling_level():
     assert info.plantable is True and info.has_chooser is False
 
 
+def test_adventure_4_5_is_vasebreaker_and_forced():
+    # The exe's level predicate at 0x459140: game_mode 0 and PlayerInfo.level == 35.
+    # (Until 2026-12-09 this level was listed as a second Wall-nut Bowling conveyor.)
+    assert levels.ADVENTURE_VASEBREAKER_LEVEL == 35
+    assert 35 not in levels.CONVEYOR_ADVENTURE_LEVELS
+    info = levels.classify(FakeGame(mode=0, scene=1, level=35))
+    assert info.kind is LevelKind.VASEBREAKER
+    # plantable: the campaign forces it (lineup by PutPlant, then every vase opened)
+    assert info.plantable is True and info.has_chooser is False
+
+
 def test_live_conveyor_flag_overrides_adventure():
     g = FakeGame(mode=0, scene=0, level=3, conveyor=True)
     assert levels.classify(g).kind is LevelKind.CONVEYOR

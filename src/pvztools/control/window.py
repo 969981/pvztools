@@ -644,6 +644,15 @@ class GameWindow:
         the seed chooser need to hit-test buttons).  Returns the physical
         point posted."""
         px, py = self.logical_to_physical(x, y)
+        return self.click_client(px, py, hold=hold, move=move)
+
+    def click_client(self, px: float, py: float, hold: float = 0.01, move: bool = False) -> Tuple[int, int]:
+        """DOWN, ``hold`` seconds, UP with exactly these ``lParam``
+        coordinates -- no logical-to-physical mapping.  :meth:`click_logical`
+        is this after the mapping; a caller that cannot calibrate (a modal
+        dialog keeps mouse moves from the Board, so :meth:`calibrate` has
+        nothing to read) can use it to try the game's own pixels directly."""
+        px, py = int(round(px)), int(round(py))
         u = self.user32
         if move:
             self._post(u.WM_MOUSEMOVE, 0, px, py)

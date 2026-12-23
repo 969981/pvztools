@@ -622,6 +622,15 @@ _PATCH_SIGS: Dict[str, List[Dict[str, Any]]] = {
         {"sig": '03 75 0A 8B 84 ?? ?? ?? ?? 00 88 58 64 47 83 FF 04 0F 8C 9F FD FF FF',
          "site_offset": 10, "off": '885864', "on": '385864', "level": 'low'},
     ],
+    # pvztools' own (GOTY Steam only: the retail builds have no achievements):
+    # entry of ReportAchievement::GiveAchievement -- the tail of the previous
+    # function, then ``push -1; push handler; mov eax, fs:[0]; push eax;
+    # mov fs:[0], esp; sub esp, 0x78; push ebx/ebp/esi/edi; mov edi, ecx``
+    'no_achievements': [
+        {"sig": '6A 01 52 FF D0 5E C2 0C 00 CC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 64 89 25 00 00 00 00 '
+                '83 EC 78 53 55 56 57 8B F9',
+         "site_offset": 10, "off": '6aff68', "on": 'c20800', "level": 'low'},
+    ],
 }
 
 

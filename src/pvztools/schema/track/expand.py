@@ -184,6 +184,9 @@ class ExpandContext:
     wave_count: int = 20
     default_cob_target_rows: Optional[Tuple[int, int]] = None
     default_cob_col: float = 9.0
+    # 屋顶：按落点的行指定用坡上（"slope"）还是平地（"flat"）的炮，例如 ((2, "slope"), (4, "flat"))
+    # = 读本第一篇 5.3「底线炮炸 2 路，平地炮炸 4 路」。没给的行照旧按落点列分。
+    roof_class_by_row: Optional[Tuple[Tuple[int, str], ...]] = None
 
 
 @dataclass(frozen=True)
@@ -447,6 +450,7 @@ def _resolve_half(
             rows, col = op.target.rows, op.target.col
         elif op.kind in (KIND_COB, KIND_ASH):
             rows, col = _default_cob_rows(ctx, scene), ctx.default_cob_col
+            defaults_used[1] = True
         elif op.kind == KIND_FODDER:
             rows, col = (None,), DEFAULT_FODDER_COL
         else:
@@ -476,7 +480,7 @@ def expand(track: Track, ctx: ExpandContext) -> Plan:
     cobs = _CobQueue(ctx.cob_positions)
     ices = _Rotation(ctx.ice_slots, card_cd(PlantType.ICE_SHROOM))
     fodder = _Rotation(ctx.fodder_rows, 0)
-    defaults_used = [False]
+    defaults_used = [False, False]
     actions: List[Action] = []
 
     for wave_no in range(1, ctx.wave_count + 1):
@@ -507,6 +511,8 @@ def expand(track: Track, ctx: ExpandContext) -> Plan:
             abs_op = starts[wave_no] + operation_cs
             if op.kind == KIND_COB and op.variant != "replant":
                 wanted = roof_cannon_class(col) if scene.needs_pot and col is not None else None
+                if scene.needs_pot and ctx.roof_class_by_row and row is not None:
+                    wanted = dict(ctx.roof_class_by_row).get(int(row), wanted)
                 cannon, matched = cobs.take(abs_op, wanted)
                 if cannon is None:
                     issues.append(Diagnostic("warning", "COB_SHORTAGE", f"no cannon ready at {operation_cs}cs (effect {effect_cs}cs) for {op.symbol}", wave_no, op.symbol))
@@ -538,6 +544,14 @@ def expand(track: Track, ctx: ExpandContext) -> Plan:
         wave_actions.sort(key=lambda a: (a.effect_cs, a.operation_cs))
         actions.extend(wave_actions)
 
+    if defaults_used[1]:
+        # 记谱基本不写落点：965 条社区解里只有 9 条自带。默认列有依据
+        # （Be2SiO4：「ch6 激活炮落点 9 列」），但那是**约定**不是这条解说的，
+        # 所以必须让计划自己讲出来，不能让调用方以为落点来自原文。
+        issues.append(Diagnostic(
+            "info", "DEFAULT_TARGET",
+            "landing spot not given by the track; convention used "
+            "(rows %s, column %g)" % (str(_default_cob_rows(ctx, scene)), ctx.default_cob_col)))
     if defaults_used[0]:
         issues.append(Diagnostic("info", "DEFAULT_TIMING", "shorthand ops carry no times; heuristic defaults used (cob %d, ice %d, fodder %d, pre %d)" % (DEFAULT_COB_EFFECT_CS, DEFAULT_ICE_EFFECT_CS, DEFAULT_FODDER_EFFECT_CS, DEFAULT_PRE_EFFECT_CS)))
     return Plan(tuple(actions), tuple(issues))

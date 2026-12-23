@@ -205,6 +205,10 @@ class _Step:
     cannon: Optional[Tuple[int, int]]
     action: Action
     row_index: int = -1  # index into report rows
+    #: plant the mushroom asleep: the plan wakes it with its own coffee bean
+    #: (day scene).  A backend that wakes day mushrooms on its own (remote
+    #: ``put_plant``) would otherwise fire it ``ICE_ACTIVATE_DAY - 100`` cs early.
+    asleep: bool = False
 
 
 @dataclass
@@ -218,12 +222,26 @@ class _Group:
         return (self.wave, self.operation_cs)
 
 
+def _accepts_kw(fn: Any, name: str) -> bool:
+    """Whether ``fn`` takes keyword ``name`` (older / test backends lack ``asleep``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def _steps_from_plan(plan: Plan) -> List[_Step]:
     steps: List[_Step] = []
+    # mushrooms that have a coffee bean of their own in the plan (same wave, same op, same cell)
+    coffee = {(a.wave, id(a.source_op), a.target) for a in plan.actions if a.kind == KIND_COFFEE}
     for a in plan.actions:
         row = a.target.rows[0] if a.target is not None and a.target.rows else None
         col = a.target.col if a.target is not None else None
-        steps.append(_Step(a.wave, a.operation_cs, a.kind, a.symbol, a.plant, row, col, a.cannon, a))
+        st = _Step(a.wave, a.operation_cs, a.kind, a.symbol, a.plant, row, col, a.cannon, a)
+        if a.kind != KIND_COFFEE and (a.wave, id(a.source_op), a.target) in coffee:
+            st.asleep = True
+        steps.append(st)
         if a.kind == "fodder":
             win = getattr(a.source_op, "window_cs", None)
             if win is not None and len(win) == 2 and win[1] is not None and win[1] > win[0]:
@@ -1068,7 +1086,10 @@ class PlannedExecutor:
                 plant = PlantType(int(plant))
             except ValueError:
                 pass
-        self.backend.plant_card(plant, s.row, col, imitater=imitater)
+        if s.asleep and _accepts_kw(self.backend.plant_card, "asleep"):
+            self.backend.plant_card(plant, s.row, col, imitater=imitater, asleep=True)
+        else:  # card / key input plants it asleep anyway
+            self.backend.plant_card(plant, s.row, col, imitater=imitater)
         self._mark_mode("plant")
 
     def _mark_mode(self, what: str) -> None:

@@ -227,6 +227,35 @@ def test_pick_zombie_waves_register_per_family():
     assert conv(BETA).pick_zombie_waves(BOARD).ops[0] == ("mov_reg_imm32", ("ecx", BOARD))
 
 
+def test_init_zombie_waves_goty_only():
+    """Board::InitZombieWaves 0x40E010: this in EAX, plain ret (GOTY Steam 1096)."""
+    frag = conv(GOTY).init_zombie_waves(BOARD, terminate=True)
+    assert frag.ops == [("mov_reg_imm32", ("eax", BOARD)),
+                        ("call_abs", (GOTY.functions["init_zombie_waves"].va(GOTY.image_base),)), ("ret", ())]
+    assert GOTY.functions["init_zombie_waves"].va(GOTY.image_base) == 0x40E010
+    assert frag.needs_main_loop is True            # no screen switch: an ordinary call
+    for other in (RETAIL, BETA):
+        with pytest.raises(NotSupported):
+            conv(other).init_zombie_waves(BOARD)
+    for other in (ZH2010, ZH2012):                 # GOTY family, but the address is only known for 1096
+        with pytest.raises(NotSupported):
+            conv(other).init_zombie_waves(BOARD)
+
+
+def test_open_vase_goty_only():
+    """Challenge::ScaryPotterOpenPot 0x42D6B0: push gridItem, push challenge,
+    callee cleans (ret 8).  GOTY Steam 1096 only."""
+    item = 0x3C4D5E60
+    va = GOTY.functions["open_vase"].va(GOTY.image_base)
+    assert va == 0x42D6B0
+    frag = conv(GOTY).open_vase(CHALLENGE, item, terminate=True)
+    assert frag.ops == [("push_imm32", (item,)), ("push_imm32", (CHALLENGE,)),
+                        ("call_abs", (va,)), ("ret", ())]
+    for other in (RETAIL, BETA, ZH2010, ZH2012):
+        with pytest.raises(NotSupported):
+            conv(other).open_vase(CHALLENGE, item)
+
+
 def test_spawn_preview_requires_street_zombies_hack():
     cutscene = 0x5555
     frag = conv(GOTY).refresh_spawn_preview(BOARD, cutscene)

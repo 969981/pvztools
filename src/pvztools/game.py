@@ -289,6 +289,31 @@ class GameCheats:
         g._need_write("kill_zombies")
         return len(g._writer.kill_all_zombies())
 
+    def hurry_wave(self, cs: int = 10) -> bool:
+        """Cut the wait for the next wave down to ``cs`` centiseconds.
+
+        ``False`` when there is nothing to cut: the last wave is out, a flag
+        wave's "huge wave" announcement is running, or the countdown is
+        already that short.
+
+        ``cs`` is kept above 5.  When the countdown passes 5 the game
+        announces the wave and, before a flag wave, starts its 7.5 s "huge
+        wave" timer (``Board::UpdateZombieSpawning`` 0x4171F0, GOTY 1096 exe);
+        a value the game still counts down through keeps that step, so the
+        wave arrives the ordinary way, only sooner."""
+        g = self._game
+        g._need_write("hurry_wave")
+        cs = max(6, int(cs))
+        g._writer.safety.require_ui(g.session, g.profile, (3,), "hurry_wave")
+        b = g._observer.board()
+        total = int(b.total_waves or 0)
+        if total <= 0 or int(b.wave) >= total:
+            return False
+        if int(b.huge_wave_countdown or 0) > 0 or int(b.countdown) <= cs:
+            return False
+        g._writer.set_board_field("countdown", cs)
+        return True
+
     def status(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"no_cooldown": self.no_cooldown}
         try:
@@ -314,11 +339,14 @@ class Game:
 
     def __init__(self, session: Session, profile: Profile, *, write: bool = False,
                  patch: Optional[bool] = None, safety: Optional[Safety] = None,
-                 remote: bool = False, input: bool = False, foreground: bool = True) -> None:
+                 remote: bool = False, input: bool = False, foreground: bool = True,
+                 savedata: bool = False) -> None:
         self.session = session
         self.profile = profile
         self._remote = bool(remote)
         self._input = bool(input)
+        #: writes to the profile (coins ...) are save data: a separate grant
+        self._savedata = bool(savedata)
         #: input backend / chooser bring the game window to the front before
         #: posting (the game pauses when unfocused unless ``background_running``)
         self._foreground = bool(foreground)
@@ -327,6 +355,7 @@ class Game:
         self._patch = self._write if patch is None else (bool(patch) or self._remote)
         self.safety = safety if safety is not None else Safety(
             allow_write=self._write, allow_patch=self._patch, allow_remote_call=self._remote,
+            allow_savedata=self._savedata,
             # dry_run is the global no-side-effects switch (InputBackend honours it too)
             dry_run=not (self._write or self._patch or self._input), allow_input=self._input)
         self._observer = Observer(session, profile)
@@ -491,6 +520,39 @@ class Game:
     def sun(self, value: int) -> None:
         self._need_write("设置阳光")
         self._writer.set_sun(int(value))
+
+    # -- profile ------------------------------------------------------------------
+    @property
+    def money(self) -> int:
+        """The profile's coins in dollars, as the shop shows them.  Readable
+        on any screen once a profile is loaded (the main menu is enough).
+
+        Setting it (0 .. 999,990, steps of $10) changes save data, so it
+        needs ``pvz.attach(write=True, savedata=True)``.  The game writes the
+        new amount to the profile file the next time it saves by itself."""
+        return self._writer_for_read().money()
+
+    @money.setter
+    def money(self, dollars: int) -> None:
+        self._need_write("设置金币")
+        if not self.safety.allow_savedata:
+            raise PermissionDenied("allow_savedata", "设置金币",
+                                   "会改存档数据：用 pvz.attach(write=True, savedata=True)")
+        self._writer.set_money(int(dollars))
+
+    @property
+    def endless_round(self) -> int:
+        """Stages already completed in an endless game (``Challenge::mSurvivalStage``;
+        Survival: Endless shows ``2 * endless_round`` flags).  Read: always safe."""
+        return self._writer_for_read().endless_round()
+
+    @endless_round.setter
+    def endless_round(self, value: int) -> None:
+        """Needs ``attach(write=True)``, ui 2 / 3 and an endless mode.  The
+        spawn list already on screen is not rebuilt: call
+        :meth:`spawn_reroll` afterwards for waves of the new difficulty."""
+        self._need_write("设置无尽轮数")
+        self._writer.set_endless_round(int(value))
 
     @property
     def wave(self) -> int:
@@ -1024,8 +1086,11 @@ def _parse_cells(value: Any) -> List[Tuple[int, Any]]:
 
 def attach(pid: Optional[int] = None, *, write: bool = False, profile: Any = None,
            patch: Optional[bool] = None, remote: bool = False, input: bool = False,
-           foreground: bool = True) -> Game:
+           foreground: bool = True, savedata: bool = False) -> Game:
     """Find the game, open it and return a :class:`Game`.
+
+    - ``savedata=True`` (together with ``write=True``) additionally allows
+      writes to the profile -- save data, e.g. ``game.money``.
 
     - ``pid=None`` looks for ``popcapgame1.exe`` / ``PlantsVsZombies.exe``;
       raises :class:`GameNotRunning` (游戏没有运行) or :class:`MultipleGames`.
@@ -1072,7 +1137,7 @@ def attach(pid: Optional[int] = None, *, write: bool = False, profile: Any = Non
         _close_session(session)
         raise
     return Game(session, prof, write=write or remote, patch=patch, remote=remote, input=input,
-                foreground=foreground)
+                foreground=foreground, savedata=savedata)
 
 
 def _close_session(session: Any) -> None:
