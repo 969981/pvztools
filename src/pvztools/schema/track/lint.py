@@ -19,15 +19,17 @@ All numbers come from :mod:`pvztools.schema.timing`.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from ..enums import PlantType, Scene, parse_cards
+from ..threats import hard_floor
 from ..lineup import decode_lineup_code
 from ..timing import (
     COB_CD,
     FINAL_WAVE_COUNTDOWN,
     FODDER_CD,
     HUGE_WAVE_MAX_LEN,
+    REPLANT_EXTRA,
     ICE_ACTIVATE_DAY,
     WAVE_MIN_LEN,
     WAVE_NATURAL_MAX,
@@ -95,6 +97,17 @@ def _is_ice_wave(wave: Wave) -> bool:
 
 def _wave_label(wave: Wave) -> Optional[int]:
     return wave.selector[0] if wave.selector else None
+
+
+def _scene_of(track: Track, scene: Optional[str]) -> Optional[Scene]:
+    """安静版 :func:`_resolve_scene`：只取场景，不产生诊断。"""
+    code = scene or track.scene
+    if not code:
+        return None
+    try:
+        return Scene.from_code(code)
+    except (ValueError, KeyError):
+        return None
 
 
 def _resolve_scene(track: Track, scene: Optional[str], out: List[Diagnostic]) -> Optional[Scene]:
@@ -484,7 +497,13 @@ def _card_key(op: Op) -> Optional[_CardKey]:
 
 
 def _card_cd_of(key: _CardKey) -> int:
-    return FODDER_CD if key[0] == _FODDER_KEY else card_cd(key[0])
+    """同一张卡两次使用的**最小间隔** = 表值 + 1。
+
+    不是表值本身：``SeedPacket::Update`` 的计数器从 0 上数、判定用严格大于，
+    所以恰好 5000cs 的间隔其实是不合法的（见 ``timing.replant_interval``）。
+    """
+    base = FODDER_CD if key[0] == _FODDER_KEY else card_cd(key[0])
+    return base + REPLANT_EXTRA
 
 
 def _card_available(track: Track, key: _CardKey, used_imitater_symbol: bool) -> int:
@@ -537,12 +556,60 @@ def _check_card_cd(track: Track, events: List[_Event]) -> List[Diagnostic]:
 # ---------------------------------------------------------------------------
 
 
-def lint(track: Track, scene: Optional[str] = None) -> List[Diagnostic]:
+def _check_threats(track: Track, scene: Optional[Scene],
+                   zombies: Iterable[str]) -> List[Diagnostic]:
+    """``WAVE_TOO_LONG``：波长超出某种僵尸的硬波长。
+
+    依据《新轨道读本 5》1.3 的威胁时刻表（:mod:`pvztools.schema.threats`）。
+    只在调用方明确给出场上僵尸时才跑——这张表覆盖全部僵尸，不加限定的话一个
+    不在场的舞王就能把每个加速波都判违规。
+
+    有冰的波按减速波（原文的表设了「完美预判冰」的前提），其余按加速波。
+    只查**硬**波长；软波长是概率性的，超了不算错。
+
+    **这是 INFO，不是错误。** 硬波长的含义是「这一波即使什么都不做也绝无
+    威胁」，超出只说明该僵尸得靠本波的操作去压，而不是节奏有问题——读本自己
+    的 NE 中开十二炮用 1755cs 冰波，同样超出小丑的 1150cs。这条的价值在于
+    *指出哪一波在依赖操作*，反推波长时正好从这里入手。
+    """
+    out: List[Diagnostic] = []
+    present = list(zombies)
+    if not present:
+        return out
+    lanes = ["land"]
+    if scene is not None and scene.water_rows:
+        lanes.append("water")
+    for wave in track.waves:
+        if wave.length_cs is None:
+            continue
+        halves = [wave.top] + ([wave.bottom] if wave.bottom else [])
+        icy = any(op.kind == KIND_ICE for h in halves for op in h.ops)
+        kind = "slow" if icy else "fast"
+        for lane in lanes:
+            try:
+                floor, worst = hard_floor(kind, lane, only=present)
+            except ValueError:
+                continue          # 这条路上没有相关僵尸
+            if wave.length_cs > floor:
+                out.append(Diagnostic(
+                    INFO, "WAVE_TOO_LONG",
+                    f"{wave.length_cs}cs 超出{worst.zombie}的硬波长 {floor}cs"
+                    f"（{worst.what}）；本波需自行压制",
+                    _wave_label(wave)))
+    return out
+
+
+def lint(track: Track, scene: Optional[str] = None,
+         zombies: Iterable[str] = ()) -> List[Diagnostic]:
     """Run every §6 rule that applies to ``track`` and return the diagnostics.
 
     ``scene`` (two-letter code) overrides ``track.scene``; scene-dependent
     rules are skipped when neither is known. Shorthand tracks only get the
     structural rules (see module docstring).
+
+    ``zombies`` 是场上实际出现的僵尸名（见
+    :func:`pvztools.schema.threats.zombie_names`）。给了才会跑
+    ``WAVE_TOO_LONG``——没有僵尸清单，硬波长下限没有意义。
     """
     out: List[Diagnostic] = []
     out.extend(_check_simplified_meta(track))
@@ -550,6 +617,7 @@ def lint(track: Track, scene: Optional[str] = None) -> List[Diagnostic]:
     out.extend(_check_len(track))
     out.extend(_check_wave_numbers(track))
     out.extend(_check_rhythm(track))
+    out.extend(_check_threats(track, _scene_of(track, scene), zombies))
     if track.kind != "pvzt":
         return out
     sc = _resolve_scene(track, scene, out)

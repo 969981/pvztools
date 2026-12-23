@@ -148,11 +148,28 @@ class GameMode(enum.IntEnum):
 #: ``IsFinalBossLevel`` compares ``board.adventure_level == 0x32``.
 ADVENTURE_FINAL_BOSS_LEVEL = 50
 
+#: Adventure levels (mode 0) that play a mini-game's rules.  Read from the
+#: level predicates of the GOTY Steam 1096 exe (disassembly, 2026-12-09):
+#: each one compares ``LawnApp.game_mode`` with the mini-game's own mode and,
+#: when the mode is 0 (Adventure), ``PlayerInfo.level`` with a single number --
+#: ``0x459090`` Wall-nut Bowling 5 (1-5), ``0x4590E0`` Whack a Zombie 15 (2-5),
+#: ``0x459110`` Little Trouble 25 (3-5), ``0x459140`` Vasebreaker 35 (4-5),
+#: ``0x459170`` Stormy Night 40 (4-10), ``0x4591A0`` Bungee Blitz 45 (5-5),
+#: ``0x459220`` final boss 50 (5-10).  ``level = (world - 1) * 10 + stage``.
+ADVENTURE_BOWLING_LEVEL = 5
+ADVENTURE_WHACK_LEVEL = 15
+ADVENTURE_LITTLE_TROUBLE_LEVEL = 25
+ADVENTURE_VASEBREAKER_LEVEL = 35
+ADVENTURE_STORMY_NIGHT_LEVEL = 40
+ADVENTURE_BUNGEE_BLITZ_LEVEL = 45
+
 #: Adventure levels (mode 0) whose seed bank is a conveyor belt rather than a
-#: chooser: the two Wall-nut Bowling levels 1-5 (=5) and 4-5 (=35).  Advisory
-#: only -- a live conveyor signal (:func:`_conveyor_live`) takes precedence.
-#: ``level = (world - 1) * 10 + stage``.
-CONVEYOR_ADVENTURE_LEVELS = frozenset({5, 35})
+#: chooser.  Advisory only -- a live conveyor signal (:func:`_conveyor_live`)
+#: takes precedence.  Only 1-5 is listed: until 2026-12-09 this set also held
+#: 35 as "the second Wall-nut Bowling level", but the exe says 4-5 is
+#: Vasebreaker (see above); the other conveyor levels are left to the live
+#: signal rather than copied from memory.
+CONVEYOR_ADVENTURE_LEVELS = frozenset({ADVENTURE_BOWLING_LEVEL})
 
 #: Challenge/mini-game modes that use a conveyor belt (no free planting).
 _CONVEYOR_MODES = frozenset({
@@ -306,6 +323,16 @@ def adventure_level(game: Any) -> Optional[int]:
     return _read(game, "level")
 
 
+def is_bungee_blitz(game: Any) -> bool:
+    """Bungee Blitz: the mini-game (mode 48) or Adventure 5-5 (mode 0,
+    level 45) -- the exe's own test at ``0x4591A0``.  Every zombie is dropped
+    onto the lawn by a bungee instead of walking in."""
+    mode = _read(game, "mode")
+    if mode == int(GameMode.CHALLENGE_BUNGEE_BLITZ):
+        return True
+    return mode == int(GameMode.ADVENTURE) and _read(game, "level") == ADVENTURE_BUNGEE_BLITZ_LEVEL
+
+
 def classify(game: Any) -> LevelInfo:
     """Classify the level ``game`` is currently on.
 
@@ -332,6 +359,11 @@ def classify(game: Any) -> LevelInfo:
         if adv == ADVENTURE_FINAL_BOSS_LEVEL:
             return info(LevelKind.BOSS, True, True,
                         "冒险模式 5-10 僵王 (adventure_level==50, IsFinalBossLevel)")
+        if adv == ADVENTURE_VASEBREAKER_LEVEL:
+            # plantable=True: the campaign forces it -- lineup by direct PutPlant,
+            # then every vase opened with the game's own routine
+            return info(LevelKind.VASEBREAKER, True, False,
+                        "冒险模式 4-5 砸罐子 (game_mode==0 且 level==35；可硬推：布阵 + 开罐)")
         if conv is True or (conv is None and adv in CONVEYOR_ADVENTURE_LEVELS):
             why = "传送带信号" if conv is True else "坚果保龄球关卡 (adventure_level in %s)" % sorted(CONVEYOR_ADVENTURE_LEVELS)
             return info(LevelKind.CONVEYOR, True, False, "冒险模式传送带关卡(可直接种植): %s" % why)

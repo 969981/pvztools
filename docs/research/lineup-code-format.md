@@ -1,7 +1,7 @@
 # Research: lineup-code (2026-08-22, agent-gathered; verify before relying on)
 
 ## Source of truth
-pvztoolkit (GPL, lmintlcx) `src/lineup.cpp`, `inc/lineup.h`, `src/utils.cpp` (base64). Raw: https://raw.githubusercontent.com/lmintlcx/pvztoolkit/master/src/lineup.cpp etc. Local copies downloaded to `C:\Users\mike2\AppData\Local\Temp\claude\C--MyAILab\9b6c7fa6-bf46-4013-a521-0bd4ad13cfc3\scratchpad\{lineup.cpp,lineup.h,utils.cpp}`. The data files `lineup.yml` and `lineup_string.json` are also in that scratchpad dir. The AvZ repo copy (`scratchpad/AsmVsZombies`, commit c42676c, 2026-06-26) contains NO lineup-code parser (no `ASetPlants`, no base64, no "lineup"); AvZ users paste codes into pvztoolkit / pvz.tools, so the format below is the only one.
+pvztoolkit (GPL, lmintlcx) `src/lineup.cpp`, `inc/lineup.h`, `src/utils.cpp` (base64). Raw: https://raw.githubusercontent.com/lmintlcx/pvztoolkit/master/src/lineup.cpp etc. Local copies downloaded to （本地副本，不在仓库内）. The data files `lineup.yml` and `lineup_string.json` are also in that scratchpad dir. The AvZ repo copy (`scratchpad/AsmVsZombies`, commit c42676c, 2026-06-26) contains NO lineup-code parser (no `ASetPlants`, no base64, no "lineup"); AvZ users paste codes into pvztoolkit / pvz.tools, so the format below is the only one.
 
 ## Lineup CODE (阵型代码) — binary layout → base64
 

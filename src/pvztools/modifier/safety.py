@@ -110,7 +110,8 @@ FIELD_RANGES: Dict[str, Tuple[int, int]] = {
     "objects.seed_packet.imitater_type": (0, 48),
     "objects.cursor.grab": (0, 100),
     "objects.challenge.endless_round": (0, 100_000),
-    "player_info.money": (0, 999_999),
+    # units of $10; the game's own cap (writes.MONEY_MAX_UNITS: read from the exe)
+    "player_info.money": (0, 99_999),
     "player_info.level": (1, 50),
     "player_info.tree_height": (0, 100_000),
 }

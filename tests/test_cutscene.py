@@ -180,6 +180,21 @@ def test_skip_dialog_is_bounded():
     assert len(ex.advance_calls) == 4
 
 
+def test_skip_dialog_default_bound_covers_a_long_talk():
+    """Live 2026-12-09: the talk before Adventure 5-5 (Bungee Blitz) was still
+    on line 1311 after ten skips, and the campaign stopped with the level not
+    started.  The default bound is 40 now."""
+    from pvztools.control.cutscene import MAX_DIALOG_STEPS
+
+    lines = list(range(1301, 1313))                       # twelve lines
+    cs, s, p, ex, _ = make_world(msg=1301, lines=lines)
+    assert MAX_DIALOG_STEPS == 40
+    assert cs.skip_dialog() == 12 and cs.dialog_active() is False
+    # the chooser wait skips the same talk when it meets it
+    cs, s, p, ex, _ = make_world(msg=1301, lines=lines)
+    assert cs.wait_ready_for_chooser(timeout=30.0) is True and len(ex.advance_calls) == 12
+
+
 def test_prologue_mismatch_refuses_without_call():
     cs, s, p, ex, _ = make_world(prologue=False)
     with pytest.raises(CutsceneError) as ei:

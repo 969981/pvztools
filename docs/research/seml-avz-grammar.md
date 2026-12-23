@@ -1,7 +1,7 @@
 # Research: seml-avz-grammar (2026-08-22, agent-gathered; verify before relying on)
 
 ## Sources (verified by cloning repos, 2026-08-22)
-- Seml: `https://github.com/Rottenham/seml` (VS Code extension "Crescendo.seml"; TS parser `src/parser.ts`, 1008 lines; README v1.16.0 2026-02-20). Local clone: `C:\Users\mike2\AppData\Local\Temp\claude\C--MyAILab\9b6c7fa6-bf46-4013-a521-0bd4ad13cfc3\scratchpad\seml`
+- Seml: `https://github.com/Rottenham/seml` (VS Code extension "Crescendo.seml"; TS parser `src/parser.ts`, 1008 lines; README v1.16.0 2026-02-20). Local clone: （本地副本，不在仓库内）
 - AvZ2: `https://github.com/vector-wlc/AsmVsZombies` @ commit `c42676c269b5b482a1eb9203a5b979e9d8a2a5c7` (2026-06-26). `inc/dsl/shorthand.h` is a one-liner `#include "shorthand_240713.h"` — all line citations below are to `inc/dsl/shorthand_240713.h` (`__DSL_SHORTHAND_VERSION__ 240713`).
 
 ---

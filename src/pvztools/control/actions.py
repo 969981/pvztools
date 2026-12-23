@@ -83,10 +83,20 @@ MAX_PLANT = int(PlantType.COB_CANNON)
 COB_ARMING, COB_LOADING, COB_READY, COB_FIRING = 35, 36, 37, 38
 COB_STATE_NAMES: Dict[int, str] = {COB_ARMING: "arming", COB_LOADING: "loading",
                                    COB_READY: "ready", COB_FIRING: "firing"}
-#: §6.3 / §7.2: ARMING -> ready = state_countdown + charge anim (~475 cs);
-#: LOADING -> ready ~ 175 cs (charge animation, not readable precisely).
-COB_CHARGE_CS = 475
-COB_LOADING_CS = 175
+#: One cannon cycle, measured live on GOTY 1.2.0.1096 (2026-12-07: one cannon
+#: logged every tick over two full cycles plus its first arming):
+#:   FIRING  350 cs  (launch animation; ``mShootingCounter`` covers its first 206)
+#:   ARMING  ``state_countdown`` from 3000 (from 500 for a freshly planted cannon)
+#:   LOADING 125 cs  (no counter known for it)
+#:   READY                                  350 + 3000 + 125 = 3475 = COB_CD
+#: So ARMING -> ready = state_countdown + 125 and LOADING -> ready <= 125 (the
+#: bound is what ``cobs()`` reports).  These were 475 / 175 before: 475 =
+#: 3475 - 3000 put the whole non-arming time after the countdown, although
+#: 350 of it (the launch animation) is already over when arming starts, so
+#: an arming cannon was reported 350 cs later than it really is.
+COB_CHARGE_CS = 125
+COB_LOADING_CS = 125
+COB_FIRING_CS = 350
 #: ``mShootingCounter`` written by ``CobCannonFire`` (source-map §6); the
 #: game decrements it once per tick -> ``fired_tick = now - (206 - counter)``
 COB_SHOOTING_COUNTER = 206
@@ -697,12 +707,42 @@ class Actions:
         self._submit(frag, action)
         return None if self._batch is not None else len(targets)
 
+    def vases(self) -> List[Tuple[int, int, int, int, int]]:
+        """The live Vasebreaker vases: :meth:`grid_items` of type 7."""
+        vase = GRID_ITEM_TYPES["vase"]
+        return [it for it in self.grid_items() if it[2] == vase]
+
+    def open_vases(self, limit: Optional[int] = None) -> Optional[int]:
+        """Open the Vasebreaker vases on the board with the game's own
+        ``Challenge::ScaryPotterOpenPot`` -- what a click on a vase does: the
+        zombie / plant card / sun inside comes out and the vase is gone.
+        ``limit`` opens only the first N (grid-item order).  Returns how many
+        were opened (``None`` inside a batch)."""
+        action = "砸罐子"
+        if self._batch is None:
+            self.check(action)
+        board = self.board()
+        targets = [addr for (_, addr, _, _, _) in self.vases()]
+        if limit is not None:
+            targets = targets[:max(0, int(limit))]
+        if not targets:
+            return 0
+        challenge = self.challenge(board)
+        asm = self._asm() if self._batch is not None else self.conv.asm_factory()
+        frag = Fragment(asm, [], (), "open_vase", ())
+        for a in targets:
+            inner = self.conv.open_vase(challenge, a, asm=asm, terminate=False)
+            frag.ops.extend(inner.ops)
+        self._submit(frag, action)
+        return None if self._batch is not None else len(targets)
+
     # -- cob cannons (source-map §6) -------------------------------------------------
     def cobs(self) -> List[CobInfo]:
         """Every live cob cannon: ``(index, row, col, state, countdown)`` with
         1-based row / col (col = the cannon's LEFT cell) and a remaining-time
-        estimate in centiseconds (§6.3: ``state_countdown + 475`` while arming,
-        ~175 while loading, 0 when ready, ``None`` otherwise)."""
+        estimate in centiseconds (``state_countdown + 125`` while arming, the
+        upper bound 125 while loading, 0 when ready, ``None`` while firing --
+        see :data:`COB_CHARGE_CS` for the measured cycle)."""
         board = self.board()
         f = self.profile.objects["plant"].fields
         cd_off = f.get("state_countdown")

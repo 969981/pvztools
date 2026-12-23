@@ -79,6 +79,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from .backends import BackendError
 
 __all__ = ["PlaySession", "PlayError", "DEFAULT_SEEDS", "DEFAULT_LINEUP", "DEFAULT_TRACK",
+           "AUTO_TRACK",
            "UI_MENU", "UI_CHOOSER", "UI_LEVEL", "UI_AWARD",
            "play_one_level", "LevelReport", "FireLog", "default_lineup", "default_target_col",
            "FALLBACK_LINEUPS"]
@@ -86,10 +87,48 @@ __all__ = ["PlaySession", "PlayError", "DEFAULT_SEEDS", "DEFAULT_LINEUP", "DEFAU
 UI_MENU = 1
 UI_CHOOSER = 2
 UI_LEVEL = 3
+#: "zombies won" (the brain was eaten).  The number is from the community
+#: source's GameScenes enum, not read from the exe.
+UI_LOST = 4
 UI_AWARD = 5
 
 DEFAULT_LINEUP = "3C八炮"
 DEFAULT_TRACK = "P4: PP|PP|PP|PP (869|869|869|869)"
+
+#: 传 ``track=AUTO_TRACK`` 让 PlaySession 从 ``data/solutions.json`` 里按阵容挑解。
+#: 不设成默认值：挑出来的解**不一定**适合当前出怪（965 条里只有几十条标了
+#: 慢速/变速/快速关），所以要由调用方明确选择这个行为。
+AUTO_TRACK = "__auto__"
+
+
+def _auto_track(lineup: Any, scene: Optional[str] = None, spawn: Optional[str] = None):
+    """按阵容挑一条解；挑不到就退回 :data:`DEFAULT_TRACK`。
+
+    返回 ``(track_text_or_Track, label)``。逐波式的解会被合成一条整轨道。
+
+    **场地是必要的**：``经典八炮`` 在 PE 和 FE 各有一条，同名不同阵。名字有歧义
+    而又没给场地时，宁可退回默认解并在 label 里写明，也不替调用方猜。
+    """
+    name = lineup if isinstance(lineup, str) else (
+        lineup.get("name") if isinstance(lineup, dict) else getattr(lineup, "name", None))
+    if scene is None:
+        scene = None if isinstance(lineup, str) else (
+            lineup.get("scene") if isinstance(lineup, dict) else getattr(lineup, "scene", None))
+    try:
+        from ..data import solutions_for
+        from ..data.solutions_index import build_track
+        hits = solutions_for(name, scene, spawn) if name else []
+    except Exception:                                            # noqa: BLE001
+        hits = []
+    if not hits:
+        why = "no solution" if scene else "no solution (scene not given; %r may be ambiguous)" % name
+        return DEFAULT_TRACK, "default (%s): %s" % (why, DEFAULT_TRACK)
+    sol = hits[0]
+    label = "%s: %s" % (sol.get("page") or sol.get("source"), sol["raw"][:40])
+    try:
+        return build_track(sol, keep_unknown=True), label
+    except Exception:                                            # noqa: BLE001
+        return sol["raw"], label
 #: chooser default: first chooser row (peashooter .. chomper) + lily pad;
 #: the memory chooser's ``ensure_start_safe`` adds whatever *Let's Rock!*
 #: insists on (sun producer / pool plants ...) and trims to the bank size
@@ -114,6 +153,7 @@ class PlaySession:
     """
 
     def __init__(self, game: Any, *, lineup: Any = DEFAULT_LINEUP, track: Any = DEFAULT_TRACK,
+                 scene: Optional[str] = None, spawn: Optional[str] = None,
                  seeds: Optional[Sequence[Any]] = None, cob_col: Optional[float] = 8,
                  backend: str = "remote", auto_collect: bool = True, foreground: bool = True,
                  chooser: str = "auto", slot_types: Any = None, place: bool = True,
@@ -144,6 +184,9 @@ class PlaySession:
         self.cob_cycle = float(cob_cycle)
         self.ignore_zombies = bool(ignore_zombies)
         self.lineup = lineup
+        if track is AUTO_TRACK or track == AUTO_TRACK:
+            track, auto_label = _auto_track(lineup, scene=scene, spawn=spawn)
+            track_label = track_label or auto_label
         self.track = track
         self.track_label = track_label
         self.seeds = list(seeds) if seeds is not None else list(DEFAULT_SEEDS)
@@ -908,6 +951,13 @@ class FireLog:
     pairs: List[Any] = field(default_factory=list)
     fires: List[_Fire] = field(default_factory=list)
     stop_reason: str = ""
+    #: cannon cells ``(row, col)`` that disappeared during the level (eaten,
+    #: crushed), in the order the loop noticed
+    lost: List[Any] = field(default_factory=list)
+    #: how many times the lineup was put back on a wiped lawn (Vasebreaker boards)
+    restages: int = 0
+    #: fires that were aimed at a zombie past the blast zone instead of the fixed cells
+    leak_shots: int = 0
 
     @property
     def count(self) -> int:
@@ -980,7 +1030,9 @@ class LevelReport:
 def _strict_fire_loop(game: Any, *, cycle: float, target_col: Optional[int] = None,
                       collector: Any = None, sleep: Optional[Callable[[float], None]] = None,
                       clock: Optional[Callable[[], float]] = None, on_event: Any = None,
-                      deadline_s: float = 600.0, ignore_zombies: bool = True) -> FireLog:
+                      deadline_s: float = 600.0, ignore_zombies: bool = True,
+                      restage: Optional[Callable[[], bool]] = None,
+                      aim_leaks: bool = False, hold_without_cannons: bool = False) -> FireLog:
     """Strict CD-cycle firing (the ``strict_front`` recipe): once the first
     pair is ready, fire one pair every ``cycle`` cs of game clock, rotating the
     pairs, **ignoring waves / zombies**.  Cannons are paired from the live
@@ -1008,17 +1060,23 @@ def _strict_fire_loop(game: Any, *, cycle: float, target_col: Optional[int] = No
     six_rows = Scene.from_code(scene).rows == 6
     bottom_row = 5 if six_rows else 4
 
-    cl = sorted([(c.row, c.col) for c in game.cobs], key=lambda rc: (rc[1], rc[0]))
-    n = min(8, len(cl))
-    pairs = [(cl[i], cl[i + 1]) for i in range(0, n - 1, 2)]
-    log.pairs = pairs
-    if not pairs:
-        log.stop_reason = "no cannons"
-        return log
-    targets = [((2, tcol), (bottom_row, tcol))] * len(pairs)
-
     def cobs_by_cell() -> Dict[Tuple[int, int], Any]:
         return {(c.row, c.col): c for c in game.cobs}
+
+    def make_pairs(cells: Any) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        cl = sorted(cells, key=lambda rc: (rc[1], rc[0]))
+        n = min(8, len(cl))
+        return [(cl[i], cl[i + 1]) for i in range(0, n - 1, 2)]
+
+    pairs = make_pairs(cobs_by_cell().keys())
+    log.pairs = list(pairs)
+    if not pairs and not hold_without_cannons:
+        log.stop_reason = "no cannons"
+        return log
+    # ``hold_without_cannons``: the plan for this level has no cannons at all
+    # (the Gloom-shroom carpet); stay in the loop, collect, and report how the
+    # level ends
+    tg = ((2, tcol), (bottom_row, tcol))          # every pair fires at the same two cells
 
     def pair_ready(k: int) -> bool:
         cb = cobs_by_cell()
@@ -1033,7 +1091,7 @@ def _strict_fire_loop(game: Any, *, cycle: float, target_col: Optional[int] = No
 
     t_start = clock()
     # T0 = when pair 0 becomes ready
-    while not pair_ready(0):
+    while pairs and not pair_ready(0):
         poll()
         sleep(0.02)
         if ui() != UI_LEVEL:
@@ -1044,10 +1102,27 @@ def _strict_fire_loop(game: Any, *, cycle: float, target_col: Optional[int] = No
             return log
     T0 = int(board().clock) + 5
     k = 0
+    rearm = False                 # after a restage: restart the schedule once a pair is ready
+    last_restage = -1e18
+    full_pairs = len(pairs)       # the pair count ``cycle`` was chosen for
+    next_at: float = T0           # game tick the next pair is due at
+    last_fire: Optional[int] = None
+    rows_n = 6 if six_rows else 5
+
+    def spacing() -> float:
+        # ``cycle`` is one cannon reload split over ``full_pairs`` pairs.  With
+        # fewer pairs the same split leaves bursts and then a long hole (live
+        # 2026-12-09, Adventure 5-1: three pairs, 17 s without a shell in the
+        # final wave), so stretch it to keep the shells evenly spaced.
+        return float(cycle) * full_pairs / max(1, len(pairs))
+
     while True:
         poll()
-        if ui() != UI_LEVEL:
-            log.stop_reason = "level_complete"
+        cur = ui()
+        if cur != UI_LEVEL:
+            # leaving the level is a win unless it left for the "zombies won"
+            # screen: a lost level must not be reported as cleared
+            log.stop_reason = "level_lost" if cur == UI_LOST else "level_complete"
             break
         b = board()
         if getattr(b, "level_complete", False):
@@ -1056,18 +1131,66 @@ def _strict_fire_loop(game: Any, *, cycle: float, target_col: Optional[int] = No
         if clock() - t_start > deadline_s:
             log.stop_reason = "timeout"
             break
-        target = T0 + k * cycle
+        cb = cobs_by_cell()
+        gone = [rc for p in pairs for rc in p if rc not in cb]
+        if gone:
+            # A cannon was eaten / crushed.  Waiting for its pair would stall
+            # every later fire (seen live 2026-12-09 on Adventure 3-10: two
+            # fires, then nothing for the rest of the level).  Pair up the
+            # cannons that are still there and carry on with those.
+            log.lost.extend(gone)
+            pairs = make_pairs(cb.keys())
+            if pairs and last_fire is not None:
+                next_at = last_fire + spacing()
+            if on_event is not None:
+                on_event({"event": "cannon_lost", "cells": gone, "pairs_left": len(pairs),
+                          "clock": int(b.clock), "wave": int(getattr(b, "wave", 0) or 0)})
+        if not pairs:
+            # Nothing left to fire.  Usually that means: keep collecting until
+            # the level ends by itself (the other plants may still win it) or
+            # the deadline.  Vasebreaker is different: a level is several
+            # boards, and when one is cleared the game wipes the lawn and sets
+            # up new vases (seen live 2026-12-09 on Adventure 4-5: every
+            # cannon "lost" at once, then nothing happened).  ``restage`` puts
+            # the lineup back and opens the new vases; it is asked at most
+            # once a second and says whether it did anything.
+            if restage is not None and clock() - last_restage >= 1.0:
+                last_restage = clock()
+                try:
+                    did = bool(restage())
+                except Exception:  # noqa: BLE001 -- a failed restage must not end the loop
+                    did = False
+                if did:
+                    pairs = make_pairs(cobs_by_cell().keys())
+                    rearm = True
+                    log.restages += 1
+                    if on_event is not None:
+                        on_event({"event": "restage", "pairs": len(pairs), "clock": int(b.clock)})
+            sleep(0.05)
+            continue
+        if rearm:
+            # fresh cannons: the schedule restarts when the first pair is ready
+            if not all(cb[rc].ready for rc in pairs[0]):
+                sleep(0.02)
+                continue
+            T0 = int(b.clock) + 5
+            k = 0
+            rearm = False
+            full_pairs = len(pairs)
+            next_at = T0
+            last_fire = None
+        target = next_at
         kk = k % len(pairs)
-        if not pair_ready(kk):
+        if not all(cb[rc].ready for rc in pairs[kk]):
             sleep(0.01)
             continue
         if int(b.clock) < target - 30:
             sleep(0.004)
             continue
         pair = pairs[kk]
-        tg = targets[kk]
+        aim = _leak_targets(game, tg, rows_n, tcol) if aim_leaks else tg
         try:
-            res = game.actions.fire_cobs([(pair[0], tg[0]), (pair[1], tg[1])], at_tick=int(target))
+            res = game.actions.fire_cobs([(pair[0], aim[0]), (pair[1], aim[1])], at_tick=int(target))
         except Exception as exc:  # noqa: BLE001 -- record and stop, never crash the campaign
             log.stop_reason = "fire error: %s" % exc
             if on_event is not None:
@@ -1077,10 +1200,148 @@ def _strict_fire_loop(game: Any, *, cycle: float, target_col: Optional[int] = No
         deltas = [int(f - target) for f in fired if f is not None]
         log.fires.append(_Fire(k=k, target=int(target), fired=fired, deltas=deltas,
                                wave=int(getattr(b, "wave", 0) or 0)))
+        ev = {"event": "fire", "k": k, "pair": pair, "target": int(target),
+              "fired": fired, "deltas": deltas, "wave": int(getattr(b, "wave", 0) or 0)}
+        if tuple(aim) != tuple(tg):
+            log.leak_shots += 1
+            ev["aim"] = [list(a) for a in aim]
         if on_event is not None:
-            on_event({"event": "fire", "k": k, "pair": pair, "target": int(target),
-                      "fired": fired, "deltas": deltas, "wave": int(getattr(b, "wave", 0) or 0)})
+            on_event(ev)
         k += 1
+        last_fire = int(target)
+        next_at = last_fire + spacing()
+    return log
+
+
+#: What :func:`play_one_level` reports as the lineup of a ``brute`` level.
+BRUTE_NAME = "出怪即杀"
+
+#: ``brute``: the wave countdown is cut to this many cs whenever it is longer
+#: (:meth:`pvztools.game.GameCheats.hurry_wave` says why it is not lower).
+BRUTE_COUNTDOWN = 10
+
+
+@dataclass
+class BruteLog:
+    """What :func:`_brute_loop` did."""
+    stop_reason: str = ""
+    kills: int = 0                # zombies marked dying
+    passes: int = 0               # kill passes that hit at least one zombie
+    hurries: int = 0              # times the wave countdown was cut short
+    vases_opened: int = 0
+    vase_boards: int = 0
+    errors: int = 0
+    note: str = ""
+
+
+def _own_spawn_timer(game: Any) -> bool:
+    """Levels where the wave countdown is not the plain "next wave" timer, so
+    ``brute`` leaves it alone: Whack a Zombie (2-5) spawns from its own
+    routine and wants the countdown at zero before it hands out the award,
+    Vasebreaker (4-5) has no waves, the final boss (5-10) is one zombie.
+    Anything that is not Adventure counts too -- unknown rules, hands off."""
+    try:
+        from .levels import (ADVENTURE_FINAL_BOSS_LEVEL, ADVENTURE_VASEBREAKER_LEVEL,
+                             ADVENTURE_WHACK_LEVEL)
+
+        if int(game.mode) != 0:
+            return True
+    except Exception:  # noqa: BLE001 -- cannot tell: hands off
+        return True
+    return _adventure_level(game) in (ADVENTURE_WHACK_LEVEL, ADVENTURE_VASEBREAKER_LEVEL,
+                                      ADVENTURE_FINAL_BOSS_LEVEL)
+
+
+def _brute_loop(game: Any, *, collector: Any = None, sleep: Optional[Callable[[float], None]] = None,
+                clock: Optional[Callable[[], float]] = None, on_event: Any = None,
+                deadline_s: float = 600.0, hurry: bool = True, poll_s: float = 0.1) -> BruteLog:
+    """Clear a level without playing it: every ``poll_s`` mark every zombie on
+    the board as dying (:meth:`GameCheats.kill_zombies`), collect what drops,
+    and -- on ordinary wave levels -- cut the wait for the next wave short.
+
+    Why the level still ends the ordinary way (GOTY 1096 exe, read
+    2026-12-09): the mark is zombie phase 3, "run over by a mower";
+    ``Zombie::Update`` 0x53F850 sends that phase to 0x548A50, which with no
+    mower animation attached calls the zombie's own death (0x544FB0) and loot
+    (0x544C20) routines on the next tick, for every zombie type.  Both ask
+    ``Zombie::TrySpawnLevelAward`` 0x544900, so when the last wave is out and
+    nothing is left alive the award drops exactly as it does after a fight.
+    Killing a bungee also kills the zombie it is carrying; killing Zomboss
+    counts as beating him (the same test, with his own branch).
+
+    Vases are opened as they appear, so the three boards of Adventure 4-5 are
+    cleared too.  Returns when ``game.ui`` leaves 3 or the board reports
+    ``level_complete``."""
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    obs = game._observer
+    log = BruteLog()
+    cheats = getattr(game, "cheats", None)
+    kill = getattr(cheats, "kill_zombies", None)
+    if not callable(kill):
+        log.stop_reason = "no kill_zombies on this game object"
+        return log
+    hurry_fn = getattr(cheats, "hurry_wave", None)
+    hurry = bool(hurry) and callable(hurry_fn) and not _own_spawn_timer(game)
+
+    def emit(ev: Dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event(ev)
+
+    t_start = clock()
+    last_vases = -1e18
+    failed = 0                    # kill passes in a row that raised
+    while True:
+        if collector is not None:
+            try:
+                collector.tick()
+            except Exception:  # noqa: BLE001 -- one failed collect must not end the loop
+                pass
+        cur = int(game.ui)
+        if cur != UI_LEVEL:
+            log.stop_reason = "level_lost" if cur == UI_LOST else "level_complete"
+            break
+        b = obs.board()
+        if getattr(b, "level_complete", False):
+            log.stop_reason = "level_complete"
+            break
+        if clock() - t_start > deadline_s:
+            log.stop_reason = "timeout"
+            break
+        if clock() - last_vases >= 1.0:
+            last_vases = clock()
+            n, note = _open_vases(game)
+            if n:
+                log.vases_opened += n
+                log.vase_boards += 1
+                emit({"event": "vases", "opened": n, "board": log.vase_boards})
+            if note:
+                log.note = note
+        try:
+            n = int(kill() or 0)
+            failed = 0
+        except Exception as exc:  # noqa: BLE001 -- e.g. the ui left 3 between the check and the write
+            n = 0
+            failed += 1
+            log.errors += 1
+            log.note = "kill_zombies: %s" % exc
+            if failed >= 50:
+                # five seconds of nothing but errors: say so instead of idling to the deadline
+                log.stop_reason = "kill error: %s" % exc
+                break
+        if n:
+            log.kills += n
+            log.passes += 1
+            emit({"event": "kill", "n": n, "wave": int(getattr(b, "wave", 0) or 0),
+                  "clock": int(getattr(b, "clock", 0) or 0)})
+        if hurry:
+            try:
+                if hurry_fn(BRUTE_COUNTDOWN):
+                    log.hurries += 1
+            except Exception as exc:  # noqa: BLE001 -- the level still ends without it, only slower
+                log.errors += 1
+                log.note = "hurry_wave: %s" % exc
+        sleep(poll_s)
     return log
 
 
@@ -1090,9 +1351,21 @@ def play_one_level(game: Any, *, lineup: Any = None, cycle: float = 869,
                    sleep: Optional[Callable[[float], None]] = None,
                    clock: Optional[Callable[[], float]] = None, place: bool = True,
                    collector_factory: Optional[Callable[[Any], Any]] = None,
-                   wait_ui_s: float = 600.0, quiet: bool = True) -> LevelReport:
+                   wait_ui_s: float = 600.0, quiet: bool = True,
+                   reinforce: bool = False, aim_leaks: bool = False,
+                   brute: bool = False) -> LevelReport:
     """Play one level with the strict fixed-cycle cob loop -- the default
     level runner used by :class:`pvztools.control.campaign.Campaign`.
+
+    ``reinforce`` lets the runner adapt a bare roof lineup it has just placed
+    (:func:`_reinforce_lineup`); leave it off for a lineup the caller chose.
+    ``aim_leaks`` lands a shell on a zombie that got past the blast zone
+    instead of on the fixed cell (:func:`_leak_targets`).
+
+    ``brute`` does not play the level at all: nothing is planted or fired,
+    every zombie is marked dying the moment it shows up and the wait between
+    waves is cut short (:func:`_brute_loop`).  For getting a save past levels,
+    not for anything that is recorded as play.
 
     Steps (the ``strict_front`` recipe, DESIGN §6.3):
 
@@ -1134,30 +1407,403 @@ def play_one_level(game: Any, *, lineup: Any = None, cycle: float = 869,
     waves = int(getattr(b, "total_waves", 0) or 0)
     name = lineup if lineup is not None else default_lineup(scene)
 
+    if brute:
+        collector = None
+        if collect:
+            collector = collector_factory(game) if collector_factory is not None else _make_collector(game)
+        blog = _brute_loop(game, collector=collector, sleep=_sleep, clock=_clock,
+                           on_event=on_event, deadline_s=wait_ui_s)
+        coll = _collector_summary(collector)
+        detail = {"brute": True, "kills": blog.kills, "kill_passes": blog.passes,
+                  "hurried": blog.hurries, "collected": coll, "stop_reason": blog.stop_reason}
+        if blog.vases_opened:
+            detail["vases_opened"] = blog.vases_opened
+            detail["vase_boards"] = blog.vase_boards
+        if blog.errors:
+            detail["errors"] = blog.errors
+        if blog.note:
+            detail["note"] = blog.note
+        return LevelReport(scene=scene, lineup=BRUTE_NAME, level=level, waves=waves, fires=0,
+                           collected=int(coll.get("collected", 0) or 0), sun=int(coll.get("sun", 0) or 0),
+                           result=("level_complete" if blog.stop_reason == "level_complete"
+                                   else (blog.stop_reason or "incomplete")),
+                           placed_lineup=False, detail=detail)
+
     placed = False
     try:
         ncobs = len(game.cobs)
     except Exception:  # noqa: BLE001
         ncobs = 0
-    if place and ncobs < 8 and name is not None:
+    # Bungee Blitz: zombies are dropped into the lineup, cannons are no use.
+    # When the runner may adapt the plan, cover the roof with Gloom-shrooms.
+    carpet, carpet_note = 0, ""
+    blitz = bool(place and reinforce and _is_bungee_blitz(game))
+    if blitz:
+        if not _has_carpet(game):                  # a second run on the same level keeps what is there
+            carpet, carpet_note = _gloom_carpet(game, scene)
+        name = "忧郁菇满铺"
+    elif place and ncobs < 8 and name is not None:
         try:
-            game.place_lineup(name, clear=True)
+            game.place_lineup(_lineup_for_scene(scene, name), clear=True)
             placed = True
         except Exception as exc:  # noqa: BLE001
             return LevelReport(scene=scene, lineup=name, level=level, waves=waves,
                                result="place_failed: %s" % exc)
+
+    # a bare roof lineup: Umbrella Leaves over every cannon, Winter Melons behind
+    reinforced, reinforce_note = _reinforce_lineup(game, scene) if (placed and reinforce) else ([], "")
+    # Vasebreaker (Adventure 4-5): nothing walks out until the vases are open
+    vases_opened, vases_note = _open_vases(game)
+    # balloon zombies fly over a cannon lineup: give it something that shoots up
+    flyer_plants, flyer_note = _add_flyer_protection(game, scene)
 
     tcol = int(target_col) if target_col is not None else default_target_col(scene)
     collector = None
     if collect:
         collector = collector_factory(game) if collector_factory is not None else _make_collector(game)
 
+    vase_boards = 1 if vases_opened else 0
+    restage = None
+    if vases_opened and place and name is not None:
+        # Vasebreaker is several boards in one level: when a board is cleared
+        # the game wipes the lawn and sets up new vases.  The fire loop calls
+        # this when it has no cannon left; it acts only on a fresh board
+        # (vases there), so an ordinary "all cannons eaten" stays untouched.
+        def restage() -> bool:
+            nonlocal vases_opened, vases_note, vase_boards
+            try:
+                if not game.actions.vases():
+                    return False
+                game.place_lineup(_lineup_for_scene(scene, name), clear=True)
+            except Exception as exc:  # noqa: BLE001
+                vases_note = "board %d: lineup not placed: %s" % (vase_boards + 1, exc)
+                return False
+            n, note = _open_vases(game)
+            if note:
+                vases_note = note
+            if not n:
+                return False
+            vases_opened += n
+            vase_boards += 1
+            return True
+
     log = _strict_fire_loop(game, cycle=cycle, target_col=tcol, collector=collector,
-                            sleep=_sleep, clock=_clock, on_event=on_event, deadline_s=wait_ui_s)
+                            sleep=_sleep, clock=_clock, on_event=on_event, deadline_s=wait_ui_s,
+                            restage=restage, aim_leaks=aim_leaks, hold_without_cannons=blitz)
     coll = _collector_summary(collector)
     result = "level_complete" if log.stop_reason == "level_complete" else (log.stop_reason or "incomplete")
+    detail = {"pairs": log.pairs, "target_col": tcol, "collected": coll, "stop_reason": log.stop_reason}
+    if vases_opened or vases_note:
+        detail["vases_opened"] = vases_opened
+        detail["vase_boards"] = vase_boards
+        if vases_note:
+            detail["vases_note"] = vases_note
+    if log.lost:
+        detail["cannons_lost"] = list(log.lost)
+    if log.leak_shots:
+        detail["leak_shots"] = log.leak_shots
+    if blitz:
+        detail["carpet"] = carpet
+        if carpet_note:
+            detail["carpet_note"] = carpet_note
+    if reinforced or reinforce_note:
+        detail["reinforced"] = [list(x) for x in reinforced]
+        if reinforce_note:
+            detail["reinforce_note"] = reinforce_note
+    if flyer_plants or flyer_note:
+        detail["flyer_protection"] = [list(x) for x in flyer_plants]
+        if flyer_note:
+            detail["flyer_note"] = flyer_note
     return LevelReport(scene=scene, lineup=name, level=level, waves=waves, fires=log.count,
                        mean_abs_delta=log.mean_abs_delta, collected=int(coll.get("collected", 0) or 0),
                        sun=int(coll.get("sun", 0) or 0), result=result, placed_lineup=placed,
-                       detail={"pairs": log.pairs, "target_col": tcol, "collected": coll,
-                               "stop_reason": log.stop_reason})
+                       detail=detail)
+
+
+#: Plants a bare cannon lineup carries that do nothing for a run in which
+#: every plant is placed for free: they are what :func:`_reinforce_lineup`
+#: trades for Umbrella Leaves and Winter Melons.
+_SPARE_PLANTS = (1, 41, 14)        # Sunflower, Twin Sunflower, Ice-shroom
+
+
+def _reinforce_lineup(game: Any, scene: str) -> Tuple[List[Tuple[str, int, int]], str]:
+    """Make a bare roof cannon lineup able to survive an Adventure level.
+
+    Seen live 2026-12-09 on Adventure 5-1 with the roof default 方块八炮
+    (eight cannons, sunflowers, two Umbrella Leaves, three Ice-shrooms): a
+    bungee zombie took a cannon in column 4 -- the Umbrella Leaves only cover
+    columns 1-3 -- and with nothing but cannons on the roof one Conehead then
+    ate its way through a whole row.  So, on roof scenes only:
+
+    1. every cannon must have an Umbrella Leaf within one cell of its left
+       cell (what the bungee aims at); spare plants (:data:`_SPARE_PLANTS`)
+       are turned into Umbrella Leaves until that holds, taking the cell that
+       covers the most uncovered cannons first;
+    2. the spare plants left over become Winter Melons, so a zombie that gets
+       past the shells is slowed and hit.
+
+    Returns ``(changed, note)`` with ``changed = [(plant, row, col), ...]``
+    (1-based).  ``([], "")`` off the roof, when the lineup already has Gloom-
+    shrooms / melons, or when the game object cannot say (test fakes)."""
+    from ..schema.enums import PlantType
+
+    if scene not in ("RE", "ME"):
+        return [], ""
+    cob, umbrella = int(PlantType.COB_CANNON), int(PlantType.UMBRELLA_LEAF)
+    melon = int(PlantType.WINTER_MELON)
+    killers = (int(PlantType.GLOOM_SHROOM), melon, int(PlantType.MELON_PULT))
+    try:
+        plants = list(game.plants)
+        planter, shovel = game.plant, game.shovel
+    except Exception:  # noqa: BLE001 -- no board API: nothing to do
+        return [], ""
+    if any(int(p.type) in killers for p in plants):
+        return [], ""
+    cell = lambda p: (int(p.row) + 1, int(p.col) + 1)   # noqa: E731
+    cobs = [cell(p) for p in plants if int(p.type) == cob]
+    umbrellas = [cell(p) for p in plants if int(p.type) == umbrella]
+    spare = sorted(cell(p) for p in plants if int(p.type) in _SPARE_PLANTS)
+    if not cobs or not spare:
+        return [], ""
+
+    def covers(u: Tuple[int, int], c: Tuple[int, int]) -> bool:
+        return abs(u[0] - c[0]) <= 1 and abs(u[1] - c[1]) <= 1
+
+    open_cobs = [c for c in cobs if not any(covers(u, c) for u in umbrellas)]
+    changed: List[Tuple[str, int, int]] = []
+    plan: List[Tuple[int, Tuple[int, int], str]] = []
+    while open_cobs and spare:
+        best = max(spare, key=lambda s: sum(covers(s, c) for c in open_cobs))
+        if not any(covers(best, c) for c in open_cobs):
+            break
+        spare.remove(best)
+        plan.append((umbrella, best, "umbrella_leaf"))
+        open_cobs = [c for c in open_cobs if not covers(best, c)]
+    plan.extend((melon, s, "winter_melon") for s in spare)
+    note = ""
+    try:
+        for ptype, (r, c), label in plan:
+            shovel(r, c, "plant")                  # the Flower Pot under it stays
+            planter(ptype, r, c)
+            changed.append((label, r, c))
+    except Exception as exc:  # noqa: BLE001 -- report it; the level still gets played
+        note = "reinforcement stopped after %d plants: %s" % (len(changed), exc)
+    if open_cobs:
+        note = (note + "; " if note else "") + "cannons without Umbrella Leaf cover: %s" % open_cobs
+    return changed, note
+
+
+def _is_bungee_blitz(game: Any) -> bool:
+    try:
+        from .levels import is_bungee_blitz
+
+        return bool(is_bungee_blitz(game))
+    except Exception:  # noqa: BLE001 -- cannot tell: the ordinary plan
+        return False
+
+
+def _has_carpet(game: Any) -> bool:
+    """A carpet is already down (a second run on the same level): more than
+    twenty Gloom-shrooms on the board."""
+    try:
+        return sum(1 for p in game.plants if int(p.type) == 42) > 20
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _gloom_carpet(game: Any, scene: str) -> Tuple[int, str]:
+    """Cover a roof with Gloom-shrooms in Pumpkins: the plan for Bungee Blitz.
+
+    There every zombie is dropped onto the lawn by a bungee, most of them in
+    the middle of a cannon lineup.  Live 2026-12-09 on Adventure 5-5 the roof
+    default lost seven of its eight cannons to zombies standing next to them;
+    shells take 3.7 s to arrive, a cannon is eaten in about 3.  A Gloom-shroom
+    hits everything in the 3x3 around it at once, so a full carpet has up to
+    nine of them on any zombie wherever it lands, and the Pumpkins buy the
+    time.
+
+    Clears the lawn, then plants Flower Pot + Gloom-shroom + Pumpkin on every
+    cell.  Returns ``(cells planted, note)``; roof scenes only (``(0, "")``
+    elsewhere or when the game object has no planting calls)."""
+    from ..schema.enums import PlantType, Scene
+
+    if scene not in ("RE", "ME"):
+        return 0, ""
+    try:
+        planter = game.plant
+        rows = Scene.from_code(scene).rows
+    except Exception:  # noqa: BLE001
+        return 0, ""
+    pot, gloom, pumpkin = int(PlantType.FLOWER_POT), int(PlantType.GLOOM_SHROOM), int(PlantType.PUMPKIN)
+    n = 0
+    try:
+        clear = getattr(getattr(game, "actions", None), "clear_plants", None)
+        if callable(clear):
+            clear()
+        for c in range(9, 0, -1):                  # the right side first: that is where they land
+            for r in range(1, rows + 1):
+                planter(pot, r, c)
+                planter(gloom, r, c)
+                planter(pumpkin, r, c)
+                n += 1
+    except Exception as exc:  # noqa: BLE001 -- report it; whatever is planted still fights
+        return n, "carpet stopped after %d cells: %s" % (n, exc)
+    return n, ""
+
+
+#: Zombie types the cannons do not chase: they are in the air, underground or
+#: not a walker (Balloon, Digger, Bungee, Zomboss).
+_NOT_A_LEAKER = (16, 17, 20, 25)
+#: A zombie's body centre is about this far right of its ``x``.
+_ZOMBIE_CENTRE_DX = 57
+#: Aim this far left of the body centre: roughly what a walker covers while
+#: the shell is in the air (3.73 s at an ordinary walking pace).
+_LEAK_LEAD_PX = 50
+
+
+def _leak_targets(game: Any, default: Any, rows: int, tcol: float) -> Any:
+    """Where the next pair should land: ``default`` (the two fixed cells)
+    unless a walking zombie has got past the blast zone.
+
+    The strict loop fires at one column and trusts every zombie to be inside
+    the blast when a shell lands.  One that is not -- it walked through while
+    a pair was missing, or the cycle had a gap -- is never hit again and eats
+    its way down the row (Adventure 5-1, live 2026-12-09).  So: for each of
+    the two shells, if a walker in the rows it covers has its body centre
+    more than 1.5 columns left of the target column, that shell lands on the
+    left-most such zombie instead."""
+    try:
+        zombies = list(game._observer.zombies())
+    except Exception:  # noqa: BLE001 -- cannot read zombies: keep the fixed cells
+        return default
+    limit = (float(tcol) - 1.5) * 80.0
+    out = []
+    for trow, tc in default:
+        lo, hi = max(1, int(trow) - 1), min(int(rows), int(trow) + 1)
+        best = None
+        for z in zombies:
+            try:
+                if getattr(z, "dead", False) or int(z.hp) <= 0 or int(z.type) in _NOT_A_LEAKER:
+                    continue
+                zrow, centre = int(z.row) + 1, float(z.x) + _ZOMBIE_CENTRE_DX
+            except Exception:  # noqa: BLE001 -- a half-read record
+                continue
+            if lo <= zrow <= hi and centre < limit and (best is None or centre < best[1]):
+                best = (zrow, centre)
+        if best is None:
+            out.append((trow, tc))
+        else:
+            col = min(float(tc), max(1.0, (best[1] - _LEAK_LEAD_PX) / 80.0))
+            out.append((best[0], round(col, 2)))
+    return tuple(out)
+
+
+def _add_flyer_protection(game: Any, scene: str) -> Tuple[List[Tuple[str, int, int]], str]:
+    """Plant something that can hit balloon zombies when this level has them.
+
+    The 八炮 lineups carry nothing that shoots up: a balloon zombie is only
+    stopped if a cannon shell happens to land on it, and one that gets
+    through floats straight to the house.  So when the spawn list holds a
+    balloon zombie and the board has neither Cattail nor Cactus:
+
+    * six-row (pool) scenes: two Cattails on free water cells -- they home
+      in on any row and take balloons first;
+    * five-row scenes: one Cactus per row on the left-most free cell (on a
+      Flower Pot on the roof).
+
+    Returns ``(placed, note)`` with ``placed = [(plant, row, col), ...]``
+    (1-based cells).  ``([], "")`` when there are no balloons, protection is
+    already there, or the game object cannot say (test fakes).  A non-empty
+    ``note`` says what could not be planted."""
+    from ..schema.enums import PlantType, Scene
+
+    balloon = 16                                   # ZombieType.BALLOON
+    cattail, cactus = int(PlantType.CATTAIL), int(PlantType.CACTUS)
+    try:
+        sp = game.spawn
+        waves = list(getattr(sp, "waves", None) or [])
+        if not any(int(z) == balloon for w in waves for z in w):
+            return [], ""
+        plants = list(game.plants)
+        planter = game.plant
+        sc = Scene.from_code(scene)
+    except Exception:  # noqa: BLE001 -- no spawn list / no board API: nothing to decide on
+        return [], ""
+    if any(int(p.type) in (cattail, cactus) for p in plants):
+        return [], ""
+    occupied = set()
+    for p in plants:
+        r, c = int(p.row) + 1, int(p.col) + 1
+        occupied.add((r, c))
+        if int(p.type) == int(PlantType.COB_CANNON):
+            occupied.add((r, c + 1))
+    placed: List[Tuple[str, int, int]] = []
+    notes: List[str] = []
+    try:
+        if sc.rows == 6:
+            free = [(r, c) for c in range(1, 10) for r in (3, 4) if (r, c) not in occupied][:2]
+            if not free:
+                notes.append("balloons in the spawn list but no free water cell for a Cattail")
+            for r, c in free:
+                planter(cattail, r, c)
+                placed.append(("cattail", r, c))
+        else:
+            roof = scene in ("RE", "ME")
+            for r in range(1, sc.rows + 1):
+                c = next((x for x in range(1, 10) if (r, x) not in occupied), None)
+                if c is None:
+                    notes.append("row %d: no free cell for a Cactus" % r)
+                    continue
+                if roof:
+                    planter(int(PlantType.FLOWER_POT), r, c)
+                planter(cactus, r, c)
+                placed.append(("cactus", r, c))
+    except Exception as exc:  # noqa: BLE001 -- report it; the level still gets played
+        notes.append("flyer protection failed after %d plants: %s" % (len(placed), exc))
+    return placed, "; ".join(notes)
+
+
+def _lineup_for_scene(scene: str, name: Any) -> Any:
+    """What to hand to ``place_lineup`` for a lineup *name* on ``scene``.
+
+    Catalogue names are not unique: 经典八炮 exists for PE and FE, 神之八炮 for
+    PE, FE and DE.  Placing by name alone therefore fails on the very
+    defaults the campaign uses -- seen live 2026-12-09 on Adventure 4-1 (fog):
+    ``'经典八炮' 匹配多个阵型，请用编号``.  Resolve the name together with
+    the scene the level is actually on and pass the decoded lineup; anything
+    that is not a plain catalogue name of this scene (an index, a code, a
+    ``Lineup``, an unknown name) goes through unchanged."""
+    if not isinstance(name, str):
+        return name
+    try:
+        from .lineups_default import _resolve
+
+        lu = _resolve(str(scene).strip().upper(), name)
+    except Exception:  # noqa: BLE001 -- no catalogue / unknown scene: let place_lineup decide
+        lu = None
+    return lu if lu is not None else name
+
+
+def _open_vases(game: Any) -> Tuple[int, str]:
+    """Open every Vasebreaker vase on the board with the game's own routine
+    (:meth:`pvztools.control.actions.Actions.open_vases`).
+
+    ``(opened, note)``: ``(0, "")`` on a board without vases or a game object
+    without the call (every ordinary level); a non-empty ``note`` says why
+    vases that are there could not be opened (unsupported build, call
+    failed), so the level report shows it instead of a silent timeout."""
+    acts = getattr(game, "actions", None)
+    lister = getattr(acts, "vases", None)
+    opener = getattr(acts, "open_vases", None)
+    if not callable(lister) or not callable(opener):
+        return 0, ""
+    try:
+        present = len(lister())
+    except Exception:  # noqa: BLE001 -- no grid-item layout on this build: not a board we can read vases on
+        return 0, ""
+    if not present:
+        return 0, ""
+    try:
+        return int(opener() or 0), ""
+    except Exception as exc:  # noqa: BLE001
+        return 0, "%d vases, open failed: %s" % (present, exc)

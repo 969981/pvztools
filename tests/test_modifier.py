@@ -241,6 +241,69 @@ def test_set_sun_write_and_revert(profile, sess):
     assert [e.dry_run for e in w.safety.journal] == [False, False]
 
 
+CHALLENGE = 0x1F000000
+
+
+def _endless(sess, profile, mode=13, rounds=1):
+    """Put the fake game into an endless mode with a Challenge object."""
+    sess.poke_u32(LAWN + profile.lawn_app.game_mode, mode)
+    sess.poke_u32(BOARD + profile.board.challenge, CHALLENGE)
+    sess.poke_u32(CHALLENGE + profile.objects["challenge"].fields["endless_round"], rounds)
+
+
+def test_set_endless_round_write_and_revert(profile, sess):
+    """Challenge::mSurvivalStage at [board.challenge] + 0x6C on GOTY 1096."""
+    _endless(sess, profile)
+    off = profile.objects["challenge"].fields["endless_round"]
+    assert profile.board.challenge == 0x178 and off == 0x6C
+    w = Writer(sess, profile, live_safety())
+    assert w.challenge() == CHALLENGE and w.endless_round() == 1
+    ch = w.set_endless_round(50)                      # 100 flags completed
+    assert ch.old == 1 and ch.new == 50 and ch.name == "objects.challenge.endless_round"
+    assert ch.addr == CHALLENGE + off
+    assert sess.read_i32(CHALLENGE + off) == 50 and w.endless_round() == 50
+    ch.revert()
+    assert w.endless_round() == 1
+    # the seed chooser (ui 2) is fine too: that is where a stage's waves get rerolled
+    sess.poke_u32(LAWN + profile.lawn_app.game_ui, 2)
+    w.set_endless_round(7)
+    assert w.endless_round() == 7
+
+
+def test_set_endless_round_refusals(profile, sess):
+    _endless(sess, profile, mode=0)                   # adventure: not an endless mode
+    with pytest.raises(GameStateError):
+        Writer(sess, profile, live_safety()).set_endless_round(5)
+    for mode in (1, 10, 16, 59, 71):                  # survival normal / hard, mini-games ...
+        sess.poke_u32(LAWN + profile.lawn_app.game_mode, mode)
+        with pytest.raises(GameStateError):
+            Writer(sess, profile, live_safety()).set_endless_round(5)
+    for mode in (11, 13, 15, 60, 70):                 # the endless modes
+        sess.poke_u32(LAWN + profile.lawn_app.game_mode, mode)
+        Writer(sess, profile, live_safety()).set_endless_round(5)
+    sess.poke_u32(LAWN + profile.lawn_app.game_mode, 13)
+    n = len(sess.writes)
+    with pytest.raises(RangeError):                   # range guard 0..100000
+        Writer(sess, profile, live_safety()).set_endless_round(-1)
+    with pytest.raises(RangeError):
+        Writer(sess, profile, live_safety()).set_endless_round(100_001)
+    with pytest.raises(PermissionDenied):             # no write flag
+        Writer(sess, profile, Safety(dry_run=False)).set_endless_round(5)
+    sess.poke_u32(LAWN + profile.lawn_app.game_ui, 1)  # main menu
+    with pytest.raises(GameStateError):
+        Writer(sess, profile, live_safety()).set_endless_round(5)
+    sess.poke_u32(LAWN + profile.lawn_app.game_ui, 3)
+    sess.poke_u32(BOARD + profile.board.challenge, 0)  # no Challenge object
+    with pytest.raises(GameStateError):
+        Writer(sess, profile, live_safety()).set_endless_round(5)
+    assert len(sess.writes) == n
+    # dry run journals without writing
+    sess.poke_u32(BOARD + profile.board.challenge, CHALLENGE)
+    w = Writer(sess, profile, Safety(allow_write=True))
+    ch = w.set_endless_round(9)
+    assert ch.dry_run and w.endless_round() == 5 and len(sess.writes) == n
+
+
 def test_set_sun_refusals(profile, sess):
     # no flag
     with pytest.raises(PermissionDenied) as ei:
@@ -476,6 +539,25 @@ def test_patch_multi_site_group(profile, sess):
     assert pm.read_state(name) == "mixed"
     pm.disable(name)
     assert pm.status()[name] == "off"
+
+
+def test_no_achievements_patch(profile, sess):
+    """``ret 8`` at the entry of ReportAchievement::GiveAchievement (0x45BC00)
+    while recording; the original ``push -1; push ...`` comes back on restore."""
+    pm = PatchManager(sess, profile, live_safety())
+    (site,) = pm.groups["no_achievements"]
+    assert site.addr == profile.image_base + 0x5BC00 == 0x45BC00
+    assert site.on_bytes == bytes.fromhex("c20800") and site.off_bytes == bytes.fromhex("6aff68")
+    assert pm.levels["no_achievements"] == "low" and pm.status()["no_achievements"] == "off"
+    pm.enable("no_achievements")
+    assert sess.read(0x45BC00, 3) == b"\xc2\x08\x00" and pm.is_enabled("no_achievements")
+    pm.restore()
+    assert sess.read(0x45BC00, 3) == b"\x6a\xff\x68" and not pm.is_enabled("no_achievements")
+    # a build whose entry bytes are neither state is refused untouched
+    sess.poke(0x45BC00, b"\x90\x90\x90")
+    with pytest.raises(PatchError):
+        pm.enable("no_achievements")
+    assert sess.read(0x45BC00, 3) == b"\x90\x90\x90"
 
 
 def test_patch_refuses_unknown_bytes(profile, sess):

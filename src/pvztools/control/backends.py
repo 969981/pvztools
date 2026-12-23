@@ -56,7 +56,8 @@ class ActionBackend(Protocol):
 
     mode: str
 
-    def plant_card(self, slot_or_plant: SlotOrPlant, row: int, col: int, imitater: bool = False) -> Any: ...
+    def plant_card(self, slot_or_plant: SlotOrPlant, row: int, col: int, imitater: bool = False,
+                   asleep: bool = False) -> Any: ...
 
     def shovel(self, row: int, col: int) -> Any: ...
 
@@ -126,9 +127,14 @@ class RemoteBackend:
         raise BackendError("没有卡槽 %d" % slot)
 
     # -- ActionBackend -------------------------------------------------------
-    def plant_card(self, slot_or_plant: SlotOrPlant, row: int, col: int, imitater: bool = False) -> Any:
+    def plant_card(self, slot_or_plant: SlotOrPlant, row: int, col: int, imitater: bool = False,
+                   asleep: bool = False) -> Any:
         """``imitater=True`` places the Imitater variant of ``slot_or_plant``
-        (a slot argument carries its own imitater-ness)."""
+        (a slot argument carries its own imitater-ness).  ``asleep=True`` leaves a
+        day-scene mushroom asleep, the way a card would plant it: the track wakes
+        it with its own coffee bean.  (``put_plant`` wakes it by default, and an
+        awake Ice-shroom fires 100 cs after planting instead of 299 after the
+        coffee bean -- measured 2026-12-15.)"""
         if slot_or_plant is None:  # auto fodder: pick from the seed bank
             observer = getattr(self.actions, "observer", None)
             if observer is None:
@@ -138,6 +144,8 @@ class RemoteBackend:
             pid, imitater = self._slot_plant(int(slot_or_plant))
         else:
             pid = resolve_plant(slot_or_plant)
+        if asleep:
+            return self.actions.put_plant(row, col, pid, imitater=bool(imitater), wake=False)
         return self.actions.put_plant(row, col, pid, imitater=bool(imitater))
 
     def shovel(self, row: int, col: int) -> Any:

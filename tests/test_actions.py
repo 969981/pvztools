@@ -285,6 +285,26 @@ def test_clear_plants_and_grid_items():
         a.clear_grid_items(("unicorn",))
 
 
+def test_open_vases_calls_the_games_own_routine_per_vase():
+    """Vasebreaker: every live grid item of type 7 is opened with
+    Challenge::ScaryPotterOpenPot (push item, push challenge); ladders and
+    graves are left alone."""
+    a, s, p, ex, _ = make_actions()
+    assert a.vases() == [] and a.open_vases() == 0 and len(ex.calls) == 0
+    gl = p.objects["grid_item"]
+    # turn the grave in slot 1 into a vase and revive slot 2 as a second vase
+    s.poke_u32(GRID + gl.stride + gl.type, 7)
+    s.poke_u32(GRID + 2 * gl.stride + gl.type, 7)
+    s.poke(GRID + 2 * gl.stride + gl.dead, b"\x00")
+    assert [(t, r, c) for (_, _, t, r, c) in a.vases()] == [(7, 2, 3), (7, 4, 4)]
+    assert a.open_vases() == 2
+    frag = a.history[-1]
+    assert frag.calls() == [fn_va(p, "open_vase")] * 2
+    assert frag.pushes() == [GRID + gl.stride, CHALLENGE, GRID + 2 * gl.stride, CHALLENGE]
+    assert a.open_vases(limit=1) == 1
+    assert a.history[-1].pushes() == [GRID + gl.stride, CHALLENGE]
+
+
 def test_zombie_ladder_grave():
     a, s, p, ex, patches = make_actions()
     a.put_zombie(2, 9, "红")
@@ -548,6 +568,29 @@ def test_spawn_reroll_clears_then_regenerates():
     sc2.reroll()
     assert [n for n, _ in ex2.calls] == ["pick_zombie_waves", "refresh_spawn_preview"]
     assert patches2.log == [("on", "street_zombies_hack"), ("off", "street_zombies_hack")]
+
+
+def test_spawn_reroll_natural_is_chooser_only():
+    """The game re-rolls the stage itself (Board::InitZombieWaves): types and
+    waves.  It resets the wave index, so it is refused outside the chooser."""
+    sc, s, p, ex, patches = make_spawn(ui=2)
+    before = len(s.writes)
+    sc.reroll_natural(preview=False)
+    assert [n for n, _ in ex.calls] == ["init_zombie_waves"]
+    assert s.writes[before:] == [] and patches.log == []      # no flags / table written by us
+    assert sc.history[-1].name == "init_zombie_waves"
+    assert sc.history[-1].ops[0] == ("mov_reg_imm32", ("eax", BOARD))
+    sc.reroll_natural()                                         # default: street preview refreshed too
+    assert [n for n, _ in ex.calls][1:] == ["init_zombie_waves", "refresh_spawn_preview"]
+    assert patches.log == [("on", "street_zombies_hack"), ("off", "street_zombies_hack")]
+    sc3, s3, p3, ex3, _ = make_spawn(ui=3)                      # mid-level: refused, nothing injected
+    with pytest.raises(GameStateError):
+        sc3.reroll_natural()
+    assert ex3.calls == []
+    sc4, s4, p4, ex4, _ = make_spawn(ui=2, allow_remote_call=False)
+    with pytest.raises(PermissionDenied, match="allow_remote_call"):
+        sc4.reroll_natural()
+    assert ex4.calls == []
 
 
 def test_spawn_gating():

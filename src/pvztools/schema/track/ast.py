@@ -22,6 +22,7 @@ __all__ = [
     "KIND_ICE",
     "KIND_FODDER",
     "KIND_NATURAL",
+    "KIND_UNKNOWN",
     "PHASE_PRE",
     "PHASE_POST",
 ]
@@ -32,6 +33,12 @@ KIND_DOOM = "doom"
 KIND_ICE = "ice"
 KIND_FODDER = "fodder"
 KIND_NATURAL = "natural"
+#: A symbol the parser could not resolve.  Only produced by ``unknown="keep"``
+#: (see :func:`shorthand.parse_shorthand`): 轨道读本 §2.5.1 says lowercase
+#: letters mean 非常规操作 "具体阵型具体解释", so a track may legitimately use a
+#: symbol that no global table defines.  Carries ``al=0`` so it never fakes a
+#: refresh.
+KIND_UNKNOWN = "unknown"
 
 PHASE_PRE = "pre"  # effective before the refresh-triggering operation ('-' left side)
 PHASE_POST = "post"  # effective at/after the refresh trigger ('-' right side, or no '-')

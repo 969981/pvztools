@@ -24,6 +24,7 @@ __all__ = [
     "short_name",
     "describe",
     "describe_wave",
+    "classify",
 ]
 
 #: Size of the raw table in bytes.
@@ -103,4 +104,32 @@ def describe(spawn: Optional[SpawnList], skip_empty: bool = True) -> str:
         return "(出怪表为空)"
     present = ", ".join(short_name(z) for z in spawn.types_present())
     lines.append("类型: %s；合计 %d 只" % (present, spawn.total()))
+    lines.append(classify(spawn))
     return "\n".join(lines)
+
+
+#: 关卡类型的中文名（``schema.spawn_combo`` 的四分类）。
+_KIND_ZH = {"slow": "慢速关", "fast": "快速关",
+            "shifting": "变速关", "blazing": "极速关"}
+
+
+def classify(spawn: SpawnList) -> str:
+    """一行「这是什么关 + 热过渡能不能用」。
+
+    分类规则见 :mod:`pvztools.schema.spawn_combo`（《新轨道读本 3》第 4 章）。
+    排节奏前值得先看一眼：**热过渡通常只用在慢速关**，用在变速关或快速关容易
+    意外刷新导致翻车。
+    """
+    from ..schema.spawn_combo import classify_combo, hot_transition_safe
+
+    types = list(spawn.types_present())
+    try:
+        info = classify_combo(types)
+        safe, _ = hot_transition_safe(types)
+    except ValueError:
+        return "关卡类型: (含未知僵尸 id，无法判定)"
+    tanks = "、".join(short_name(z) for z in info.tanks) or "无"
+    rushers = "、".join(short_name(z) for z in info.rushers) or "无"
+    return "关卡类型: %s（%s）｜乌龟: %s 脆皮: %s｜热过渡: %s" % (
+        _KIND_ZH.get(info.kind, info.kind), info.reason, tanks, rushers,
+        "可用" if safe else "有风险")

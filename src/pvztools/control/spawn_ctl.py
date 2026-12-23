@@ -245,6 +245,27 @@ class SpawnControl:
             return None
         return self.current()
 
+    def reroll_natural(self, preview: bool = True) -> Optional[SpawnList]:
+        """Let the game set this stage up again by itself: remote-call
+        ``Board::InitZombieWaves``, which clears the allowed flags, picks the
+        zombie **types** of the stage the way the game does (so they follow
+        the current ``Challenge.endless_round``), regenerates the list and
+        resets the wave index / first-wave countdown.  :meth:`reroll` keeps
+        the types you give it; this one rolls the types too.
+
+        Seed chooser only (``game_ui == 2``): mid-level the reset of the wave
+        index would rewind the level.  ``preview=True`` refreshes the street
+        zombies afterwards like :meth:`reroll` does."""
+        action = "自然出怪（游戏自己选种类）"
+        self._check_remote(action)
+        self.safety.require_ui(self.session, self.profile, (2,), action)
+        self._run(self.conv.init_zombie_waves(self.board(), terminate=False), "init_zombie_waves")
+        if preview:
+            self.refresh_preview()
+        if self.safety.dry_run:
+            return None
+        return self.current()
+
     def stats(self, n: int, types: Optional[Iterable[Union[int, str]]] = None) -> SpawnStats:
         """Reroll ``n`` times and tally per-wave type counts, then restore
         the original table and allowed flags."""

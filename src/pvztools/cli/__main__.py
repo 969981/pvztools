@@ -541,6 +541,8 @@ def _open_game(args: argparse.Namespace, *, write: bool = False, patch: bool = F
     # remote implies both (attach does that itself); input is independent
     # (window messages only, no memory access beyond reads)
     extra = {"input": True} if input else {}  # only when asked (keeps attach fakes simple)
+    if getattr(args, "savedata", False):
+        extra["savedata"] = True              # profile writes (``mod money``): a separate grant
     if remote:
         return attach(getattr(args, "pid", None), write=write, patch=patch, remote=True, **extra)
     return attach(getattr(args, "pid", None), write=write, patch=patch, **extra)
@@ -716,11 +718,14 @@ MOD_NEEDS = {
     "no-cooldown": ("write", "写入卡槽冷却"),
     "free-planting": ("write", "写入自由种植标志"),
     "kill-zombies": ("write", "写入僵尸状态"),
+    "money": ("write", "写入存档里的金币"),
     "sun-limit": ("patch", "修改游戏代码（阳光上限）"),
     "auto-collect": ("patch", "修改游戏代码（自动收集）"),
     "background": ("patch", "修改游戏代码（后台运行）"),
 }
 PATCH_ACTIONS = ("sun-limit", "auto-collect", "background")
+#: actions on the profile rather than the board: fine on the main menu
+PROFILE_ACTIONS = ("money",)
 
 
 def cmd_mod(args: argparse.Namespace) -> int:
@@ -729,17 +734,35 @@ def cmd_mod(args: argparse.Namespace) -> int:
     if not getattr(args, need):
         print("error: %s 需要 %s（默认只读，什么都不会改）" % (desc, flag), file=sys.stderr)
         return EXIT_ERROR
+    if args.action in PROFILE_ACTIONS and not getattr(args, "savedata", False):
+        print("error: %s会改存档数据，除了 --write 还需要 --savedata" % desc, file=sys.stderr)
+        return EXIT_ERROR
     if not args.yes:
         print("error: 即将%s；确认请加 --yes" % desc, file=sys.stderr)
         return EXIT_ERROR
+    money_value = None
+    if args.action == "money":
+        from pvztools.modifier.writes import MONEY_MAX
+
+        spec = str(args.value).strip().lower()
+        try:
+            money_value = MONEY_MAX if spec == "max" else int(spec)
+        except ValueError:
+            print("error: mod money 的参数是金币数（0..%d，10 的倍数）或 max，得到 %r" % (MONEY_MAX, args.value),
+                  file=sys.stderr)
+            return EXIT_ERROR
 
     def body(game) -> int:
-        if args.action not in PATCH_ACTIONS and not game.in_level:
+        if args.action not in PATCH_ACTIONS + PROFILE_ACTIONS and not game.in_level:
             print("error: 请先进入关卡（现在在%s）" % game.ui_name, file=sys.stderr)
             return EXIT_GAME
         c = game.cheats
         act = args.action
-        if act == "sun":
+        if act == "money":
+            old = game.money
+            game.money = money_value
+            print("money $%d -> $%d（游戏下次自己存档时写进存档文件）" % (old, game.money))
+        elif act == "sun":
             old = game.sun
             game.sun = args.value
             print("sun %d -> %d" % (old, game.sun))
@@ -1193,12 +1216,15 @@ def cmd_campaign(args: argparse.Namespace) -> int:
         if ui not in (1, 2, 3, 5):
             print("error: campaign 需要在主菜单 / 选卡界面 / 关卡 / 奖励界面（现在在%s）" % game.ui_name, file=sys.stderr)
             return EXIT_GAME
-        print("campaign: %s lineup=%s cycle=%d collect=%s foreground=%s" % (
+        brute = bool(getattr(args, "brute", False))
+        print("campaign: %s lineup=%s cycle=%d collect=%s foreground=%s%s" % (
             "auto" if auto else "%d 关" % n, args.lineup or "场景默认 (scene-default)", args.cycle,
-            not args.no_collect, not args.no_foreground), flush=True)
+            not args.no_collect, not args.no_foreground, " brute=True（出怪即杀）" if brute else ""),
+            flush=True)
+        kw = {"brute": True} if brute else {}
         rep = game.campaign(n, auto=auto, lineup=args.lineup, cycle=args.cycle,
                             collect=not args.no_collect, foreground=not args.no_foreground, quiet=True,
-                            on_event=None if args.quiet else _campaign_event)
+                            on_event=None if args.quiet else _campaign_event, **kw)
         print("已打 %d 关，结束原因：%s" % (rep.played, rep.stop))
         for l in rep.levels:
             print("  " + l.to_row().strip("| ").replace(" | ", "  "))
@@ -1531,6 +1557,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cycle", type=int, default=869, help="固定发炮周期，单位 cs (fixed cob cycle; default 869)")
     p.add_argument("--no-collect", dest="no_collect", action="store_true", help="不自动收集阳光 / 金币")
     p.add_argument("--no-foreground", dest="no_foreground", action="store_true", help="不把游戏拉到前台")
+    p.add_argument("--brute", action="store_true",
+                   help="暴力模式：不布阵不发炮，僵尸一出来就清掉，并把出怪等待压短；只用于冒险模式，"
+                        "只为把存档推过去 (clear the levels instead of playing them)")
     p.add_argument("--md", metavar="OUT.md", help="同时写 Markdown 报告 (also write a Markdown report)")
     p.add_argument("--quiet", action="store_true", help="no per-level progress lines")
     _executor_flags(p)
@@ -1582,6 +1611,23 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("gui", help="图形界面（需要 pip install pvztools[gui]）")
     p.set_defaults(func=cmd_gui)
 
+    uni = sub.add_parser("unity", help="Unity(IL2CPP) 版（如重植版 Replanted）：读/改（实验）")
+    usub = uni.add_subparsers(dest="uaction", metavar="<action>")
+    usub.required = True
+    q = usub.add_parser("read", help="读一次状态（阳光/波数/植物/僵尸）")
+    q.add_argument("--pid", type=int)
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=cmd_unity_read)
+    q = usub.add_parser("watch", help="实时监视状态")
+    q.add_argument("--pid", type=int)
+    q.add_argument("--interval", type=float, default=1.0)
+    q.set_defaults(func=cmd_unity_watch)
+    q = usub.add_parser("sun", help="改阳光：unity sun <值> --yes")
+    q.add_argument("value", type=int)
+    q.add_argument("--pid", type=int)
+    q.add_argument("--yes", "-y", action="store_true", help=_("help_yes"))
+    q.set_defaults(func=cmd_unity_sun)
+
     p = sub.add_parser("fire", help="发炮（--remote --yes）：fire <cobRow> <cobCol> <row> <col>")
     p.add_argument("cob_row", type=int, help="cannon row 1..6")
     p.add_argument("cob_col", type=int, help="cannon LEFT column 1..8")
@@ -1617,8 +1663,109 @@ def build_parser() -> argparse.ArgumentParser:
         _mod_flags(q)
     q = msub.add_parser("kill-zombies", help="mark every zombie as dying")
     _mod_flags(q)
+    q = msub.add_parser("money", help="设置存档里的金币：mod money <0..999990|max> --write --savedata --yes"
+                                      "（主菜单就能用；会改存档数据）")
+    q.add_argument("value", help="金币数（10 的倍数）或 max")
+    q.add_argument("--savedata", action="store_true", help="允许写存档数据 (allow writes to the profile)")
+    _mod_flags(q)
     mod.set_defaults(func=cmd_mod)
     return parser
+
+
+def _unity_attach(args, *, write=False):
+    from pvztools.il2cpp import ProcessNotFound, attach_unity
+
+    try:
+        return attach_unity(getattr(args, "pid", None), write=write)
+    except ProcessNotFound as e:
+        print(str(e))
+        return None
+
+
+def _plant_name(pid):
+    try:
+        from pvztools.names import plant_name
+        return plant_name(pid, "zh")
+    except Exception:  # noqa: BLE001
+        return str(pid)
+
+
+def _zombie_name(zid):
+    try:
+        from pvztools.names import zombie_name
+        return zombie_name(zid, "zh")
+    except Exception:  # noqa: BLE001
+        return str(zid)
+
+
+def _print_unity_state(g) -> None:
+    snap = g.snapshot()
+    if not snap["in_level"]:
+        print("已附加 %s（不在关卡）" % g.version)
+        return
+    print("阳光 %s · 关卡 %s · 波次 %s/%s · 倒计时 %s"
+          % (snap["sun"], snap["level"], snap["wave"], snap["total_waves"],
+             snap["sun_countdown"]))
+    pls = g.plants
+    print("植物 %d:" % len(pls))
+    for p in pls:
+        print("  行%s 列%s %s hp=%s/%s"
+              % (p["row"], p["col"], _plant_name(p["type"]), p["hp"], p["max_hp"]))
+    zbs = g.zombies
+    print("僵尸 %d:" % len(zbs))
+    for z in zbs:
+        print("  行%s %s x=%.0f hp=%s"
+              % (z["row"], _zombie_name(z["type"]), z["x"] or 0, z["hp"]))
+
+
+def cmd_unity_read(args: argparse.Namespace) -> int:
+    g = _unity_attach(args)
+    if g is None:
+        return EXIT_GAME
+    try:
+        if getattr(args, "json", False):
+            import json
+            print(json.dumps({**g.snapshot(), "plants": g.plants,
+                              "zombies": g.zombies}, ensure_ascii=False))
+        else:
+            _print_unity_state(g)
+    finally:
+        g.close()
+    return EXIT_OK
+
+
+def cmd_unity_watch(args: argparse.Namespace) -> int:
+    import time
+    g = _unity_attach(args)
+    if g is None:
+        return EXIT_GAME
+    print("实时监视（Ctrl-C 退出）…")
+    try:
+        while True:
+            print("\n" + "-" * 40)
+            _print_unity_state(g)
+            time.sleep(max(0.2, args.interval))
+    except KeyboardInterrupt:
+        print("\n已停止")
+    finally:
+        g.close()
+    return EXIT_OK
+
+
+def cmd_unity_sun(args: argparse.Namespace) -> int:
+    if not args.yes:
+        print("将修改游戏内存（阳光 -> %d）。确认请加 --yes" % args.value)
+        return EXIT_ERROR
+    g = _unity_attach(args, write=True)
+    if g is None:
+        return EXIT_GAME
+    try:
+        before = g.sun
+        ok = g.set_sun(args.value)
+        print("阳光 %s -> %s（%s）" % (before, g.sun, "成功" if ok else "失败"))
+    finally:
+        g.close()
+    return EXIT_OK if ok else EXIT_ERROR
 
 
 def cmd_gui(args: argparse.Namespace) -> int:

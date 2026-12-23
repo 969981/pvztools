@@ -232,9 +232,12 @@ def load_corpus():
 
 
 #: Corpus entries the parser is known to reject (§3.1b: unknown symbols are errors).
-#: 62: ``b'`` (back-field before cannon, replanted) is not in the symbol table;
-#: 75: lowercase ``i``; 78: ``~`` inside an op string; 91: free text ``收尾`` in ops.
-CORPUS_KNOWN_FAILURES = {62: "UNKNOWN_SYMBOL", 75: "UNKNOWN_SYMBOL", 78: "UNKNOWN_SYMBOL", 91: "UNKNOWN_SYMBOL"}
+#: 75: lowercase ``i``; 91: free text ``收尾`` in ops.
+#: 62 (``b'`` 后场铲种提前炮) 与 78 (``~`` 波动符) 曾在此：前者由 wiki 的
+#: 「一般形式可表示为 I-B'-P|I-B-N，通过轮流铲种两…」坐实含义后补进符号表；
+#: 后者原文注「~ 表示可能意外刷新可能不刷」，是不确定性标注而非操作，已在
+#: 规范化阶段剥离并留 note。
+CORPUS_KNOWN_FAILURES = {75: "UNKNOWN_SYMBOL", 91: "UNKNOWN_SYMBOL"}
 
 
 def test_corpus_parse_rate():
@@ -363,3 +366,334 @@ def test_track_to_dict_matches_jsonio():
 
     t = parse_shorthand("P2: PP|PP (6|6)")
     assert t.to_dict() == to_dict(t) and from_dict(t.to_dict()) == t
+
+
+def test_interior_empty_wave_is_kept():
+    """中间的 ``||`` 是**有意义的空波**，不能当成多余竖线丢掉。
+
+    真实例子：经典十六炮的 S6 解 ``|PD/P|P/PD||PD/P|P/PD|IPP-PP|`` 是 6 波
+    循环，第 3 波不操作。丢了它会变成 5 波，之后每一波都提前一波生效。
+    """
+    t = parse_shorthand("|PD/P|P/PD||PD/P|P/PD|IPP-PP|")
+    assert len(t.waves) == 6
+    assert symbols(t.waves[2]) == []            # 第 3 波：空
+    assert symbols(t.waves[0]) == ["P", "D"]
+    # PP 是一个 count=2 的双炮 op，不是两个 P；`-` 体现为 pre/post 相位
+    assert symbols(t.waves[5]) == ["I", "PP", "PP"]
+    assert phases(t.waves[5]) == ["pre", "pre", "post"]
+    assert "interior empty waves kept" in t.meta["normalized_from"]
+
+
+def test_edge_bars_still_dropped_alongside_interior_empties():
+    """首尾的书写习惯竖线照旧剥掉，同时保留中间空波。"""
+    t = parse_shorthand("|PP||PP|")
+    assert len(t.waves) == 3
+    assert symbols(t.waves[1]) == []
+
+
+def test_single_wave_with_spaced_paren_lengths():
+    """单波 + 空格 + 括号波长，不能把操作串误吞成节奏名。
+
+    真实例子（贴吧 [NE] 阵解贴）：``I3Pd-B-PP (1639, 1836)``。
+    ``I3Pd-B-PP`` 长得像节奏名（族字母 I + 数字 3），而守卫原先只认**裸**
+    波长表 ``1639, 1836``，认不出加了括号的 ``(1639, 1836)``，于是整串操作
+    被当成名字丢掉，只剩下括号 → EMPTY。去掉空格反而能过，说明是切分问题。
+    """
+    t = parse_shorthand("I3Pd-B-PP (1639, 1836)")
+    assert symbols(t.waves[0]) == ["I3", "P", "d", "B", "PP"]
+    assert t.rhythm is None
+    # 同一串不带空格，结果必须一致
+    assert parse_shorthand("I3Pd-B-PP(1639, 1836)").waves == t.waves
+
+
+def test_spaced_paren_lengths_still_allow_real_rhythm_names():
+    """修复不能反过来把真的节奏名也吃掉。"""
+    t = parse_shorthand("ch4 I-PPd|I-PPd (1738,1738)")
+    assert t.rhythm is not None and t.rhythm.family == "ch"
+    assert [w.length_cs for w in t.waves] == [1738, 1738]
+
+
+# --- 局部符号 / 宽松模式 (docs/research/duben-v3.md §1) ---------------------
+
+def test_back_doom_lowercase_n():
+    """``n`` = 后场生效的核武。
+
+    贴吧阵解原文：「这里我们用 n 来表示后场生效的核武」，另见「其余核位只得在
+    后场 n 与难伤三路的 5-7N 上找补」。运算量同 ``N``。
+    """
+    t = parse_shorthand("PD/PJn")
+    ops = [o for o in t.waves[0].bottom.ops]
+    n = [o for o in ops if o.symbol == "n"][0]
+    assert (n.kind, n.variant, n.al) == ("doom", "back", 2)
+
+
+def test_local_symbols_declare_per_track_meanings():
+    """轨道读本 §2.5.1 说小写字母是「非常规操作（具体阵型具体解释）」。
+
+    所以 ``s`` / ``H`` / ``0`` 这类符号的含义**属于某一篇阵解**，不能进全局
+    符号表；由调用方随轨道一起声明。
+    """
+    t = parse_shorthand("Is/I3PH-cB0-PP 1799",
+                        local_symbols="s=cob:sync_back, H=cob:delay, 0=none@0")
+    syms = {o.symbol: o for w in t.waves for h in (w.top, w.bottom) if h for o in h.ops}
+    assert (syms["s"].kind, syms["s"].variant) == ("cob", "sync_back")
+    assert (syms["H"].kind, syms["H"].variant) == ("cob", "delay")
+    assert syms["0"].al == 0                     # 显式声明为「无」
+    assert t.meta["warnings"] == []              # 声明齐全就不该再报未知
+    assert t.meta["local_symbols"] == ["0", "H", "s"]
+
+
+def test_local_symbols_reject_unknown_kind():
+    with pytest.raises(ValueError, match="unknown kind"):
+        parse_shorthand("PP", local_symbols="x=bogus")
+
+
+def test_keep_unknown_degrades_instead_of_failing():
+    """一个看不懂的字母不该让整条轨道作废。"""
+    with pytest.raises(ShorthandError):
+        parse_shorthand("I3PPDD-BB-PP0cccDD 1988")
+    t = parse_shorthand("I3PPDD-BB-PP0cccDD 1988", keep_unknown=True)
+    unknown = [o for w in t.waves for h in (w.top, w.bottom) if h
+               for o in h.ops if o.kind == "unknown"]
+    assert [o.symbol for o in unknown] == ["0"]
+    assert all(o.al == 0 for o in unknown)       # 绝不能假装刷新
+    # 且必须留下痕迹，不能静默
+    assert any(w["code"] == "UNKNOWN_SYMBOL" for w in t.meta["warnings"])
+
+
+# --- 内联落点与分隔符方言 ---------------------------------------------------
+
+def test_inline_landing_spot():
+    """``N(5-8)`` = 核落在 5 路 8 列。
+
+    这一段和波长表的字符集重叠（都是数字加 ``-``），早先会被读成波长而报
+    LENGTH_SYNTAX；而且 ``-`` 与 ``/`` 也是过渡符/分场符，切分时必须跳过括号。
+    """
+    t = parse_shorthand("cPDD/PDD-N(5-7)")
+    tgt = [o for w in t.waves for h in (w.top, w.bottom) if h for o in h.ops if o.target]
+    assert len(tgt) == 1
+    assert tgt[0].symbol == "N"
+    assert tgt[0].target.rows == (5,) and tgt[0].target.col == 7.0
+    # 括号没被 '-' 劈开：下半场仍是 PDD 之后接 N
+    assert [o.symbol for o in t.waves[0].bottom.ops] == ["P", "DD", "N"]
+
+
+def test_slash_as_length_separator():
+    t = parse_shorthand("PP|I-PP|PP|PP|I-PP|N 6/14/6/6/14/6")
+    assert [w.length_cs for w in t.waves] == [600, 1400, 600, 600, 1400, 600]
+
+
+def test_slash_and_comma_as_wave_separator():
+    """一波最多两个半场，所以三个以上的斜杠只能是分波符。"""
+    assert len(parse_shorthand("BBPP/BBPP/BBPP/BBPP").waves) == 4
+    assert len(parse_shorthand("PAD,PPD,PPD,ND").waves) == 4
+    # 单个斜杠仍是分场符
+    t = parse_shorthand("PD/PSSS")
+    assert len(t.waves) == 1 and t.waves[0].bottom is not None
+
+
+def test_wave_prefix_keeps_slash_as_half_separator():
+    """``wN:`` 逐波模式里每个波自带半场，斜杠不能被当成分波符。"""
+    t = parse_shorthand("w1:PSD/PDD w19:PSD/PSD")
+    assert [w.selector for w in t.waves] == [(1,), (19,)]
+    assert all(w.bottom is not None for w in t.waves)
+
+
+# --- §3.1b 容错：语料里真出现过的写法 -------------------------------------
+
+def test_double_apostrophe_is_a_second_alternate():
+    """``P''`` / ``d''`` —— 撇号可以叠，表示第二个替代变体。
+
+    真实例子（wiki 无炮页）：``I-b'b-BCCP''AA'|I-b-BCCN``。只认单撇号的话
+    整条解析失败，而这一条里 18 处双撇号都会连累各自整条轨道。
+    """
+    t = parse_shorthand("I-b'b-BCCP''AA'|I-b-BCCN")
+    syms = {o.symbol: o for w in t.waves for h in (w.top, w.bottom) if h for o in h.ops}
+    assert syms["P''"].kind == "cob"
+    assert syms["P''"].variant == "replant_2"      # 由 P' (replant) 派生
+    assert syms["b'"].variant == "before_back_replant"
+
+
+def test_ice_spelled_out():
+    """``ICE2`` / ``ICE-3`` / ``Ice3`` 都是 ``I2`` / ``I3`` 的写法。"""
+    for text, variant in [("ICE2", "ice2"), ("ICE-3", "ice3"),
+                          ("Ice3", "ice3"), ("ICE", None)]:
+        # 不能直接拼 "ICE-3PP"——中间那个 '-' 会被读成过渡符
+        t = parse_shorthand("PP|" + text + "PP")
+        assert t.waves[1].top.ops[0].kind == "ice"
+        assert t.waves[1].top.ops[0].variant == variant, text
+
+
+def test_cob_digit_index_but_not_zero():
+    """``B1`` / ``PSD2`` 的数字是炮的编号（§3 文法的「数字后缀」）。
+
+    炮的编号是 1 基，所以下标只收 ``[1-9]``——``PP0`` 里的 ``0`` 必须留给
+    局部符号声明，不能被当成「第 0 门炮」吞掉。
+    """
+    t = parse_shorthand("I-B1-B2-PSD1")
+    assert [o.symbol for o in t.waves[0].top.ops] == ["I", "B1", "B2", "P", "S", "D1"]
+    assert all(o.kind in ("ice", "cob") for o in t.waves[0].top.ops)
+    with pytest.raises(ShorthandError):                 # 0 不是下标
+        parse_shorthand("I3PPDD-BB-PP0cccDD 1988")
+
+
+def test_per_phase_half_fields():
+    """``Ia/P-c-Pd/PD`` —— 每个过渡段各带上下半场。
+
+    普通写法一波只有一个 ``/``；过渡段多时每段都可能自带 ``/``。原先一律按
+    「一波最多一个 ``/``」报错，整条丢掉。
+    """
+    t = parse_shorthand("A'-Bc-PPDD|Ia/P-c-Pd/PD (6,16+,14-)")
+    w = t.waves[1]
+    assert w.bottom is not None and w.top.ops and w.bottom.ops
+    assert [o.symbol for o in w.bottom.ops] == ["P", "P", "D"]
+    assert "segments without '/' placed in the upper half" in t.meta["normalized_from"]
+
+
+def test_tilde_and_brackets_are_stripped_with_a_note():
+    """``~`` 原文注「可能意外刷新可能不刷」，``[PP]`` 的方括号含义原帖未说明。
+
+    两者都不是操作；剥掉后其余部分照常成立，但必须留痕。
+    """
+    t = parse_shorthand("PP~|NADD(2032,1632+,1632-)")
+    assert len(t.waves) == 2
+    assert any("~" in n for n in t.meta["normalized_from"])
+
+    t2 = parse_shorthand("IPP-B-[PP]DD 1540")
+    assert [o.symbol for o in t2.waves[0].top.ops] == ["I", "PP", "B", "PP", "DD"]
+    assert "brackets stripped from ops" in t2.meta["normalized_from"]
+
+
+def test_approximate_length_and_bar_before_lengths():
+    """``(~1400×3)`` 的前导 ``~`` 是「约」；``|`` 也能隔开操作串与裸波长表。
+
+    ``~`` 与范围符不同：范围写作 ``539~619``（两个数），前导 ``~`` 只是「约」。
+    """
+    t = parse_shorthand("I3PPDD-PP|I3PPDD-PP|I3PPDD-PP(~1361×3)")
+    assert [w.length_cs for w in t.waves] == [1361, 1361, 1361]
+    assert parse_shorthand("I3PPDD-PP(~1400)").waves[0].length_cs == 1400
+    t2 = parse_shorthand("I-PPP|I-PPP|PPP|15 15 6")
+    assert [w.length_cs for w in t2.waves] == [1500, 1500, 600]
+
+
+def test_comma_as_wave_separator_only_when_unambiguous():
+    """少数写法用逗号代替 ``|`` 分波：``BNDD,PPA'ddcc,1550/...``。
+
+    只在完全没有 ``|`` 且每段都能整段 token 化时才这样读——否则波长表里的
+    逗号会被误当成分波符。
+    """
+    t = parse_shorthand("PAD,PPD,PPD,PPD,ND")
+    assert len(t.waves) == 5
+    assert "',' read as wave separator" in t.meta["normalized_from"]
+    # 波长表里的逗号不受影响
+    assert [w.length_cs for w in parse_shorthand("PP|PP (6,6)").waves] == [600, 600]
+
+
+# --- 「操作行数及时机」（wiki 逐波写法） ------------------------------------
+
+def test_rows_string_gives_每炮_landing_row():
+    """wiki 阵型:de_二十炮 原文：
+
+        下文轨道后若存在括弧，则内容依次表示操作行数及时机。
+
+    数字是**每门炮**一位，不是每个操作——``PP`` 是一个符号两门炮，吃两位。
+    垫材 ``C`` 与冰 ``I`` 不占位（``PPSSDA-C(242414)`` 是 7 个操作 6 位数字，
+    ``IPP-NHH,1150(24224)`` 含 I 共 5 个操作 5 位数字）。
+    """
+    t = parse_shorthand("IPP-PPDH,1149(241414)", local_symbols="H=cob:delay")
+    ops = [o for w in t.waves for h in (w.top,) for o in h.ops]
+    assert t.waves[0].length_cs == 1149                  # 1149 是波长，不是行数
+    assert ops[0].symbol == "I" and ops[0].target is None
+    assert [o.target.rows for o in ops[1:]] == [(2, 4), (1, 4), (1,), (4,)]
+
+    t2 = parse_shorthand("PPSSDA-C(242414)")
+    tgt = [o.target.rows for w in t2.waves for h in (w.top,) for o in h.ops if o.target]
+    assert tgt == [(2, 4), (2, 4), (1,), (4,)]           # C 不占位
+
+
+def test_rows_and_times_split_by_half():
+    """第二组括号是时机：逗号分操作、``/`` 分上下半场、``+N`` 是相对时刻。"""
+    t = parse_shorthand("PSD/Pd,(12144),(240,240,359/241,+264)")
+    w = t.waves[0]
+    top = [(o.symbol, o.target.rows, o.effect_cs, o.relative) for o in w.top.ops]
+    bot = [(o.symbol, o.target.rows, o.effect_cs, o.relative) for o in w.bottom.ops]
+    assert top == [("P", (1,), 240, False), ("S", (2,), 240, False), ("D", (1,), 359, False)]
+    assert bot == [("P", (4,), 241, False), ("d", (4,), 264, True)]
+
+
+def test_rows_string_not_confused_with_a_wave_length():
+    """行数串与波长表的字符集重叠，靠三点区分：无分隔符、长度 >= 5、每位在 1..6。
+
+    ``(1738)`` 里有 7 和 8，``(1150)`` 里有 0，都必须仍然读成波长。
+    """
+    assert parse_shorthand("I3PP-PP(1738)").waves[0].length_cs == 1738
+    assert parse_shorthand("I3PP-PP(1150)").waves[0].length_cs == 1150
+    # 位数不够 5 位的也不当行数
+    assert parse_shorthand("PP(1234)").waves[0].length_cs == 1234
+
+
+def test_rows_count_mismatch_is_reported_not_guessed():
+    """数字个数对不上炮数时宁可不贴，也不能错位贴上去。"""
+    t = parse_shorthand("PP-PP(24141)")          # 4 门炮却给了 5 位
+    assert all(o.target is None for w in t.waves for h in (w.top,) for o in h.ops)
+    assert any(w["code"] == "ROWS_COUNT" for w in t.meta["warnings"])
+
+
+# --- PHP 轨道语言体系（dialect="php"）---------------------------------------
+# Crescebdo《PHP轨道语言体系》bilibili cv11808878；见 docs/research/xinguidao.md §1。
+
+def test_php_dialect_parses_the_authors_own_examples():
+    """原文给的三个实例必须能解析。"""
+    for raw in ("IS-PD | PPH | IS-PD | PPH",
+                "Is-PH | PD | Is-PH | PD",
+                "ISb-PD | I-P'd | PPHA' | PD | P''AN | b-Pd",
+                "ISB-PH | A'PPA | PPH | ISB-PH | PNH | PPH"):
+        t = parse_shorthand(raw, dialect="php")
+        assert t.waves and all(w.top.ops for w in t.waves)
+
+
+def test_php_h_is_a_solid_hit_interception():
+    """``H``（hurt）= 炸实拦截，``D`` = 炸虚拦截。
+
+    显式分波——裸串 ``PPH`` 会触发 §3.1 的简写按运算量切波（``PP`` 自己就满
+    2 al，独占一波），测不到同一波里 PP 与 H 并存。
+    """
+    t = parse_shorthand("PPH|PP", dialect="php")
+    kinds = {o.symbol: o.variant for o in t.waves[0].top.ops}
+    assert kinds["H"] == "intercept_hurt"
+    assert parse_shorthand("PD|PP", dialect="php").waves[0].top.ops[-1].variant \
+        == "intercept_virtual"
+
+
+def test_php_case_distinguishes_solid_from_virtual():
+    """大写炸实、小写炸虚——分离炮 B/b 与热过渡炮 S/s 都遵循这条。"""
+    t = parse_shorthand("BbSs|PP", dialect="php")
+    got = [o.variant for o in t.waves[0].top.ops]
+    assert got == ["separate_hurt", "separate_virtual",
+                   "transition_hurt", "transition_virtual"]
+
+
+def test_php_redefines_S_so_it_must_stay_a_separate_dialect():
+    """``S`` 在两套体系里含义不同，不能并进默认符号表。
+
+    读本 / 白菜方言里 ``S`` 是同步炮；PHP 原文明写「取消 S 作为同步炮的含义」，
+    改指热过渡炮（separate）。合表会让同一个字母自相矛盾。
+    """
+    from pvztools.schema.track.symbols import lookup
+    assert lookup("S", "duben").variant == "sync"
+    assert lookup("S", "php").variant == "transition_hurt"
+    # 反过来，H 只在 PHP 里有定义
+    with pytest.raises(ValueError):
+        lookup("H", "duben")
+
+
+def test_php_parses_the_de_twenty_cob_wiki_solution():
+    """wiki 阵型:de_二十炮 的阵解作者就是渐强，那页用的正是 PHP 的 H。"""
+    t = parse_shorthand("IPP-PPDH,1149(241414)", dialect="php")
+    assert t.waves[0].length_cs == 1149
+    ops = t.waves[0].top.ops
+    assert [o.symbol for o in ops] == ["I", "PP", "PP", "D", "H"]
+    # 「操作行数」串按**门**分配，不是按操作：241414 六位对应
+    # PP(2门) + PP(2门) + D + H，所以双炮拿到两个行号。
+    assert [o.target.rows if o.target else None for o in ops] == [
+        None, (2, 4), (1, 4), (1,), (4,)]

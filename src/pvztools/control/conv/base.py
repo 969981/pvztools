@@ -72,6 +72,7 @@ TRANSITION_FRAGMENTS = frozenset({
     "seed_chooser_start",        # SeedChooserScreen::OnStartButton
     "award_start",               # AwardScreen::StartButtonPressed
     "game_selector_adventure",   # GameSelector::ClickedAdventure
+    "start_game_mode",           # LawnApp::KillGameSelector + LawnApp::PreNewGame
     "show_seed_chooser",         # LawnApp::ShowSeedChooserScreen
     "fade_out_level",            # Board::FadeOutLevel (direct win)
     "puzzle_next_stage_clear",   # field reset (endless)
@@ -416,6 +417,11 @@ class Convention(ABC):
         frag.call_abs(self._addr("delete_grid_item"))
         return self._finish(frag, terminate)
 
+    def open_vase(self, challenge: int, item: int, asm: Any = None, terminate: bool = False) -> Fragment:
+        """``Challenge::ScaryPotterOpenPot``: open one Vasebreaker vase the way
+        a click does.  Only analysed for GOTY Steam 1096."""
+        raise self._unsupported("open_vase", "unverified")
+
     # -- spawning ---------------------------------------------------------------
     def pick_zombie_waves(self, board: int, asm: Any = None, terminate: bool = False) -> Fragment:
         """Regenerate the spawn list: ``EDI=board`` (zh2010/ja EAX, beta ECX)."""
@@ -426,6 +432,12 @@ class Convention(ABC):
 
     def _pick_waves_reg(self) -> str:
         return "edi"
+
+    def init_zombie_waves(self, board: int, asm: Any = None, terminate: bool = False) -> Fragment:
+        """``Board::InitZombieWaves``: the game's own stage setup -- clear the
+        allowed flags, pick the zombie types of this stage, ``PickZombieWaves``
+        and reset the wave counters.  Only analysed for GOTY Steam 1096."""
+        raise self._unsupported("init_zombie_waves", "unverified")
 
     def remove_cutscene_zombies(self, board: int, asm: Any = None, terminate: bool = False) -> Fragment:
         """``EBX=board``, ``call remove_cutscene_zombies``."""
@@ -620,6 +632,12 @@ class Convention(ABC):
                                 terminate: bool = False) -> Fragment:
         """``GameSelector::ClickedAdventure`` (main menu *Adventure*)."""
         raise self._unsupported("game_selector_adventure", "unverified")
+
+    def start_game_mode(self, lawn: int, mode: int, look_for_saved: bool = False,
+                        asm: Any = None, terminate: bool = False) -> Fragment:
+        """``LawnApp::KillGameSelector`` + ``LawnApp::PreNewGame(mode, look)``:
+        leave the main menu and start any game mode (no unlock check)."""
+        raise self._unsupported("start_game_mode", "unverified")
 
     def _emit_stack_this(self, name: str, fn_name: str, this: int, asm: Any,
                          terminate: bool) -> Fragment:
