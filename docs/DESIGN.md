@@ -461,3 +461,9 @@ w20:
 - **内存选卡支持模仿者**（`MemoryChooser.pick`）：写法 `植物编号 + 49`、`(植物, True)`、`"模仿者寒冰菇"`（`split_imitater`）。做法照模仿者对话框点下去那一段（0x491A40 自 0x491AA5 起）：`mChosenSeeds[48]` 的状态写 3、模仿对象写进 +0x34、起飞位置抄模仿者按钮，调 `ClickedSeedInChooser`，再调 0x494D40 刷新按钮。对话框的限制也照搬：只能模仿前 40 种、要已购买、坚不可摧里四种不行、卡槽里只能有一张。**只做了离线核对和假内存测试，还没在实机上点过。**
 - **lint 新增** `CRATER_BLOCKED`（核坑 18000cs）和 `LADDER_LOST`（辣椒整路、樱桃 / 炮 ±1 格、核 ±3 格；`lineup` 头里有梯子才查）。
 - **数据**：`schema.survival_spawn`（生存 / 无尽每轮出哪几种、每波多少点，实机先算后看 52 轮 + 43 轮全中）；`data/lineups_extra.json`（三套阵，编号 1000 起，`load_all_lineups()`）；`timing.CARD_PRECHARGE`（开局预充，生存第二轮起没有）、`DOOM_CRATER_CS`、`BLAST_LADDER_REACH` / `DOOM_LADDER_REACH`。
+
+**0.3.2（2027-01-01 追加）**
+- **随包带的 skill**（`pvztools.skill`，`src/pvztools/skill/SKILL.md` + `SKILL.zh-CN.md`）：给 AI 助手看的一份说明——离线的轨道 / 阵型工具、权限、实机流程、实机规矩。放在包里而不是只放仓库，是为了让它和装着的版本对得上。`pvztools skill`（在哪、怎么装）/ `skill show [--lang]` / `skill install [--dir] [--force]`（默认装到 `~/.claude/skills/pvztools/`；已有内容不同的文件不加 `--force` 不覆盖）。测试 `tests/test_skill.py` 把 skill 里的命令、参数、数字和包里的对一遍，并要求两种语言的命令、参数、数字、提纲一致：改一份要两份都改。
+- **`pvztools chooser ... --remote`**：内存选卡（`Game.memory_chooser`），能选模仿者。0.3.1 的 README 把模仿者的例子写在了点击选卡的命令上，那条命令选不了模仿者，已改。
+- **`cheats.no_achievements` / `pvztools mod no-achievements on|off`**：`no_achievements` 补丁组的公开开关。
+- **小丑开盒的数**：`timing.JACK_OPEN_EARLY = (440, 754)`（二十分之一）、`JACK_OPEN_NORMAL = (1322, 2268)`、`JACK_POP_CS = 110`；速度 0.66–0.68 也是程序里读的（0x539270）。

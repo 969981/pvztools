@@ -171,6 +171,11 @@ class GameCheats:
     - ``sun_limit`` — lift the 9990 sun cap (code patch ``sun_cap_unlock``)
     - ``auto_collect`` — sun / coins collect themselves (code patch)
     - ``background`` — keep running when the window loses focus (code patch)
+    - ``no_achievements`` — the game hands out no achievements while it is on
+      (code patch at the entry of its one achievement function; builds whose
+      profile has the ``no_achievements`` patch group, i.e. GOTY 1.2.0.1096).
+      Modifier-made states earn real achievements on the Steam build, so
+      turn this on before any run whose result the player did not earn
     - ``speed`` — frame duration in ms (10 = 1x, 5 = 2x, 20 = 0.5x)
     - ``flags`` — :class:`CheatFlags` (mustache / dance / ...)
 
@@ -179,7 +184,7 @@ class GameCheats:
     """
 
     _PATCHES = {"sun_limit": "sun_cap_unlock", "auto_collect": "auto_collect",
-                "background": "background_running"}
+                "background": "background_running", "no_achievements": "no_achievements"}
 
     def __init__(self, game: "Game") -> None:
         self._game = game
@@ -282,6 +287,14 @@ class GameCheats:
     def background(self, on: bool) -> None:
         self._patch_set(self._PATCHES["background"], bool(on))
 
+    @property
+    def no_achievements(self) -> bool:
+        return self._patch_state(self._PATCHES["no_achievements"])
+
+    @no_achievements.setter
+    def no_achievements(self, on: bool) -> None:
+        self._patch_set(self._PATCHES["no_achievements"], bool(on))
+
     # -- actions --------------------------------------------------------------------
     def kill_zombies(self) -> int:
         """Mark every live zombie as dying; returns how many were hit."""
@@ -321,7 +334,7 @@ class GameCheats:
             out["speed"] = self.speed
         except Exception:
             pass
-        for name in ("sun_limit", "auto_collect", "background"):
+        for name in ("sun_limit", "auto_collect", "background", "no_achievements"):
             out[name] = getattr(self, name)
         return out
 
@@ -920,6 +933,17 @@ class Game:
 
             self._chooser_obj = SeedChooser(self.window, self._observer, foreground=self._foreground)
         return self._chooser_obj
+
+    @property
+    def memory_chooser(self) -> Any:
+        """:class:`~pvztools.control.chooser_mem.MemoryChooser`: the seed
+        chooser driven by remote calls instead of clicks (``clear_bank`` /
+        ``pick`` / ``start`` / ``select_and_start``; picks the Imitater too).
+        Needs ``attach(remote=True)`` and GOTY 1.2.0.1096."""
+        self._need_remote("内存选卡 memory_chooser")
+        from pvztools.control.chooser_mem import MemoryChooser
+
+        return MemoryChooser(self.session, self.profile, self._executor, self._observer, window=self.window)
 
     def set_seed_slots(self, types: Any) -> List[Tuple[int, int]]:
         """Rewrite the seed bank in memory: ``types`` = plant ids / names per

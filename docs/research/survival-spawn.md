@@ -99,10 +99,10 @@ Recorded while filming (takes 21-23).
   land: 6 of 16 waves refreshed before 869 cs (shortest 748 cs), and 10 of the 32 P4 cobs had to wait for reload (33 to
   398 cs late). No plant was lost. Anything that assumes an 869 cs wave is only right at high flag counts.
 
-### Jack-in-the-box timer (formula read from the exe; the timings derived from it are not measured)
+### Jack-in-the-box timer (formula and speed read from the exe; the timings derived from them are not measured)
 
 `Zombie::ZombieInitialize` (0x536B00), type 15: distance = 450 + Rand(300); if Rand(20) == 0 the distance is divided by 3;
-phase counter = (int)(distance / velocity) x 2 (instructions from 0x53757D). The velocity was not read from the exe; with the 0.66-0.68 the community decompilation gives fast zombies, this puts a normal jack's box 13-23 s after it
+phase counter = (int)(distance / velocity) x 2 (instructions from 0x53757D). The velocity is `RandRangeFloat(0.66, 0.68)` for types 7, 11 and 15 (0x539270; read on 2027-01-01), so the counter is 440-754 for the one-in-twenty early jack and 1322-2268 otherwise; when it runs out `Zombie::UpdateZombieJackInTheBox` (0x53B2D0) plays the pop for 110 cs before the blast (`timing.JACK_OPEN_EARLY` / `JACK_OPEN_NORMAL` / `JACK_POP_CS`). This puts a normal jack's box 13-23 s after it
 spawns, later than a P4 cob (lands at 669 cs), and the one-in-twenty early jack 4.4-7.6 s after it spawns, around columns 7-8,
 within reach of a column-7 spikerock and of cobs on columns 5-6. The 3C eight-cob lineup has no answer to it, so the filming
 script (`shot_v2.py --max-jack`) rerolls the wave list until few jacks fall in the waves it will play.

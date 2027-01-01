@@ -145,3 +145,18 @@ def test_cob_flight_water_is_land_plus_five():
     water = sorted(pool.water_rows)[0]
     assert cob_flight(pool, water) == COB_FLIGHT_WATER
     assert cob_flight(pool, 1) == COB_FLIGHT_LAND
+
+
+def test_jack_timer_constants_follow_the_formula():
+    """440-754 / 1322-2268 = (int)(distance / speed) * 2 at the ends of both ranges."""
+    from pvztools.schema import timing as T
+    from pvztools.schema.threats import THREATS
+
+    def counter(distance, speed):
+        return int(distance / speed) * 2
+
+    assert T.JACK_OPEN_NORMAL == (counter(450, 0.68), counter(749, 0.66))
+    assert T.JACK_OPEN_EARLY == (counter(450 // 3, 0.68), counter(749 // 3, 0.66))
+    assert T.JACK_EARLY_ONE_IN == 20 and T.JACK_POP_CS == 110
+    jack = [t for t in THREATS if t.zombie == "小丑" and t.what == "爆炸"][0]
+    assert jack.moment_cs == T.JACK_OPEN_EARLY[0] + T.JACK_POP_CS == 550

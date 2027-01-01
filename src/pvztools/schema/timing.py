@@ -41,6 +41,10 @@ __all__ = [
     "plant_cost",
     "CARD_PRECHARGE",
     "DOOM_CRATER_CS",
+    "JACK_OPEN_EARLY",
+    "JACK_OPEN_NORMAL",
+    "JACK_EARLY_ONE_IN",
+    "JACK_POP_CS",
     "BLAST_LADDER_REACH",
     "DOOM_LADDER_REACH",
     "replant_interval",
@@ -304,6 +308,19 @@ DOOM_CRATER_CS = 18000
 #: 火爆辣椒不走这个函数：它直接把自己那一路的梯子全烧掉（0x0046c900）。
 BLAST_LADDER_REACH = 1
 DOOM_LADDER_REACH = 3
+
+
+#: 小丑从出生到开盒（拍），年度版 1.2.0.1096 程序里读的：
+#: - ``Zombie::ZombieInitialize`` 小丑分支（0x53757D）：距离 = 450 + Rand(300)；Rand(20) == 0 时距离 ÷ 3；
+#:   开盒计时 = (int)(距离 ÷ 速度) × 2。
+#: - 速度（0x539270）：小丑和橄榄球一档，RandRangeFloat(0.66, 0.68)。
+#: 所以二十只里有一只早开：440–754；其余 1322–2268。
+#: - ``Zombie::UpdateZombieJackInTheBox``（0x53B2D0）：计时到 0 先放开盒动画，计时器写 110，放完才炸。
+#:   最早爆炸 = 440 + 110 = 550，就是 ``schema.threats`` 里小丑那一行。
+JACK_OPEN_EARLY = (440, 754)
+JACK_OPEN_NORMAL = (1322, 2268)
+JACK_EARLY_ONE_IN = 20
+JACK_POP_CS = 110
 
 
 # --- waves ------------------------------------------------------------------
