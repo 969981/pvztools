@@ -13,6 +13,7 @@ from pvztools.control.chooser_mem import (
     CHOSEN_STRIDE, CS_BANK_INDEX, CS_CRAZY_DAVE, CS_STATE, CS_TYPE, BOARD_LEVEL, ChooserError,
     MemoryChooser, NUM_CHOSEN, SEED_FLYING_TO_BANK, SEED_FLYING_TO_CHOOSER, SEED_IN_BANK,
     SEED_IN_CHOOSER, SEED_PACKET_HIDDEN, seeds_available_for_level,
+    CH_IMITATER_BUTTON, CS_IMITATER_TYPE, split_imitater,
 )
 from pvztools.control.conv import NotSupported, convention_for
 from pvztools.control.conv.retail import RetailConvention
@@ -79,7 +80,13 @@ class ChooserExecutor:
         va_aw = fn_va(p, "award_start_button")
         va_kill = fn_va(p, "lawn_app_kill_game_selector")
         va_new = fn_va(p, "lawn_app_pre_new_game")
+        ecx = None
         for i, t in enumerate(texts):
+            if t.startswith("mov ecx, 0x"):
+                ecx = int(t.split(", ")[1], 16)
+            elif t.startswith("mov dword [ecx+"):         # the Imitater pick writes ChosenSeed fields
+                disp, imm = t[len("mov dword [ecx+"):].split("], ")
+                s.poke_i32(ecx + int(disp, 16), int(imm, 16))
             if not t.startswith("call "):
                 continue
             target = int(t.split(" ")[1], 16)
@@ -296,7 +303,7 @@ def test_pick_skips_bank_and_refuses_bad():
     assert mc.pick([1, 0]) == [0]          # sunflower already in bank
     with pytest.raises(ChooserError):      # level 1-7 has not unlocked 14
         mc.pick([14])
-    with pytest.raises(ChooserError):      # imitater
+    with pytest.raises(ChooserError, match="模仿谁"):      # a bare imitater
         mc.pick([48])
     s.poke_i32(seed_addr(2) + CS_STATE, SEED_PACKET_HIDDEN)
     with pytest.raises(ChooserError):
@@ -670,3 +677,76 @@ def test_menu_start_mode_needs_profile_functions(monkeypatch):
     with pytest.raises(MenuError):
         menu.start_mode(13)
     assert ex.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Imitater (0.3.1): picked the way the Imitater dialog does it
+# ---------------------------------------------------------------------------
+def test_split_imitater_spellings():
+    assert split_imitater(15) == (15, False)
+    assert split_imitater(15 + 49) == (15, True)
+    assert split_imitater((14, True)) == (14, True) and split_imitater(("寒冰菇", False)) == (14, False)
+    assert split_imitater("模仿者寒冰菇") == (14, True) and split_imitater("复制毁灭菇") == (15, True)
+    assert split_imitater("imitater:寒冰菇") == (14, True)
+    assert split_imitater("寒冰菇") == (14, False)
+    assert split_imitater(48) == (48, False)
+
+
+def imitater_world(**kw):
+    kw.setdefault("level", 50)
+    kw.setdefault("playthrough", 1)
+    kw.setdefault("purchases", (1,) * 9)          # every upgrade and the Imitater bought
+    return make_chooser_world(**kw)
+
+
+def test_pick_imitater_fragment_and_state():
+    mc, s, p, ex, _ = imitater_world(slots=6)
+    btn = 0x2F000000
+    s.poke_u32(CHOOSER + CH_IMITATER_BUTTON, btn)
+    s.poke_i32(btn + 0x10, 464)
+    s.poke_i32(btn + 0x14, 515)
+    assert mc.pick([14, 15 + 49, 2]) == [14, 15 + 49, 2]
+    assert len(ex.calls) == 1
+    texts = ex.calls[0][1]
+    seed48 = seed_addr(48)
+    i = texts.index("mov ecx, 0x%X" % seed48)
+    va = fn_va(p, "chooser_clicked_seed_in_chooser")
+    assert texts[i + 1:i + 9] == [
+        "mov dword [ecx+0x24], 0x3", "mov dword [ecx+0x34], 0xF",
+        "mov dword [ecx+0x0], 0x1D0", "mov dword [ecx+0x4], 0x203",
+        "push 0x%X" % seed48, "mov eax, 0x%X" % CHOOSER, "call 0x%X" % va,
+        "mov edi, 0x%X" % CHOOSER,
+    ]
+    assert texts[i + 9] == "call 0x%X" % fn_va(p, "chooser_update_imitater_button") == "call 0x494D40"
+    assert mc.bank() == [14, 48, 2]
+    assert s.read_i32(seed48 + CS_IMITATER_TYPE) == 15
+    assert mc.pick([(15, True)]) == []                       # already there as that copy
+    assert len(ex.calls) == 1
+
+
+def test_pick_imitater_refusals():
+    mc, s, p, ex, _ = imitater_world()
+    with pytest.raises(ChooserError, match="只能带一张"):
+        mc.pick([14 + 49, 15 + 49])
+    with pytest.raises(ChooserError, match="前 40 种"):
+        mc.pick([(42, True)])
+    assert ex.calls == []
+    mc.pick([(14, True)])
+    with pytest.raises(ChooserError, match="已经有模仿者"):
+        mc.pick([(15, True)])
+    mc2, s2, p2, ex2, _ = make_chooser_world(level=50, playthrough=1)       # Imitater not bought
+    with pytest.raises(ChooserError, match="尚未购买"):
+        mc2.pick([(14, True)])
+    mc3, s3, p3, ex3, _ = imitater_world(mode=0x1F)                         # Last Stand
+    with pytest.raises(ChooserError, match="坚不可摧"):
+        mc3.pick([(1, True)])
+    mc4, s4, p4, ex4, _ = imitater_world(slots=1, bank=(1,))
+    with pytest.raises(ChooserError, match="卡槽已满"):
+        mc4.pick([(14, True)])
+    assert ex2.calls == [] and ex3.calls == [] and ex4.calls == []
+
+
+def test_select_and_start_with_imitater():
+    mc, s, p, ex, _ = imitater_world(slots=4, scene=0)
+    assert mc.select_and_start([1, 15, "模仿者毁灭菇", 14]) is True
+    assert mc.bank() == [1, 15, 48, 14]

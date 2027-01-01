@@ -162,8 +162,18 @@ BUFFER_SLACK = 0x100
 WRAPPER_EXIT_CODE = 0
 #: ``_wait_frozen``: the counter must hold still for this many frames.
 FREEZE_STABLE_FRAMES = 1.5
+#: ... and for at least this many wall seconds.  ``frame_duration`` shrinks when
+#: the game is sped up (5x -> 2 ms), but one tick with 100+ zombies plus its
+#: draw does not: 3 ms of silence can be a tick still in flight.  Observed live
+#: 2026-12-30 at 5x: a doom-shroom was updated while AddPlant was still filling
+#: it in (null reanim, crash at 0x47B302).
+FREEZE_MIN_STABLE_S = 0.015
 #: ``_wait_frozen``: give up (and report the last value) after this long.
 FREEZE_CAP_S = 0.2
+#: the main thread must be *seen* on the ``main_loop_block`` jump within this
+#: many seconds (one heavy frame while the screen is being recorded can take
+#: tens of ms); otherwise the call is refused.
+PARK_CAP_S = 1.0
 #: ``run(at_tick=...)``: block / release cycles before giving up on a hit.
 DEFAULT_LOCK_RETRIES = 6
 #: spin granularity while waiting for the counter (seconds)
@@ -230,7 +240,7 @@ class RemoteResult:
     @property
     def freeze_confirmed(self) -> bool:
         """True when the last freeze met the stability criterion."""
-        return bool(self.freeze_status) and self.freeze_status[-1] == "stable"
+        return bool(self.freeze_status) and self.freeze_status[-1] in ("stable", "parked")
 
     @property
     def hit(self) -> bool:
@@ -327,6 +337,9 @@ class RemoteExecutor:
         #: ticks the block is issued *before* ``at_tick`` (learned from the
         #: freeze lag of previous locked calls; ``0..MAX_FREEZE_LEAD``)
         self.freeze_lead: int = 0
+        #: ``() -> bool | None``: is the main thread on the patched jump right
+        #: now (``None`` = cannot tell; built lazily, see :meth:`_parked`)
+        self._park_probe: Optional[Callable[[], Optional[bool]]] = None
         #: True while this executor believes ``main_loop_block`` is enabled
         self.main_loop_blocked: bool = False
         #: details of the most recent timeout / running-thread failure:
@@ -437,7 +450,7 @@ class RemoteExecutor:
         if v is None:
             self._sleep(self.frame_ms() * 2 / 1000.0)
             return None, "none"
-        stable_s = self.frame_ms() * stable_frames / 1000.0
+        stable_s = max(self.frame_ms() * stable_frames / 1000.0, FREEZE_MIN_STABLE_S)
         t0 = self._now()
         last, last_t = v, t0
         while True:
@@ -741,12 +754,56 @@ class RemoteExecutor:
         self.main_loop_blocked = err is not None
         return err is None
 
+    def _make_park_probe(self) -> Callable[[], Optional[bool]]:
+        """``main_loop_block`` turns the jump that closes the game's main loop
+        into a jump to itself: a parked main thread is executing exactly that
+        instruction, with the whole update and draw behind it."""
+        unknown = lambda: None                                   # noqa: E731
+        try:
+            sites = self.profile.patches[MAIN_LOOP_PATCH].sites
+            if len(sites) != 1 or bytes(sites[0].on) != b"\xfe":
+                return unknown
+            jump = int(self.session.image_base) + int(sites[0].rva) - 1
+            if self.session.read(jump, 1) != b"\xeb":
+                return unknown
+            from .._win.threads import ThreadEip, main_thread_id
+            tid = main_thread_id(int(self.session.pid))
+            if tid is None:
+                return unknown
+            probe = ThreadEip(tid)
+        except Exception:                                        # noqa: BLE001 -- fakes / other builds
+            return unknown
+
+        def parked() -> Optional[bool]:
+            eip = probe.read()
+            return None if eip is None else eip == jump
+        return parked
+
+    def _wait_parked(self, cap_s: float = PARK_CAP_S) -> Optional[bool]:
+        """True = the main thread was seen on the patched jump, False = it
+        never got there within ``cap_s``, None = cannot tell (fall back to
+        the counter)."""
+        if self._park_probe is None:
+            self._park_probe = self._make_park_probe()
+        t0 = self._now()
+        while True:
+            p = self._park_probe()
+            if p is None or p:
+                return p
+            if self._now() - t0 >= cap_s:
+                return False
+            self._sleep(_SPIN_S)
+
     def _block_and_freeze(self, result: RemoteResult, state: List[bool]) -> Optional[int]:
         """Enable main_loop_block, confirm the freeze, record the attempt."""
         self.patches.enable(MAIN_LOOP_PATCH)
         state[0] = True
         t0 = self._now()
-        frozen, status = self._wait_frozen_status()
+        parked = self._wait_parked()
+        if parked is None:
+            frozen, status = self._wait_frozen_status()
+        else:
+            frozen, status = self.read_counter(), "parked" if parked else "capped"
         dt = self._now() - t0
         result.attempts += 1
         result.durations.append(dt)
@@ -756,8 +813,8 @@ class RemoteExecutor:
         if status == "capped":
             # the counter kept moving for the whole cap: the patch did not
             # park the main thread -- injecting now would race it
-            raise FrameLockError("main_loop_block 启用 %.2f s 后 main_counter 仍在变化（主循环未停住），拒绝注入"
-                                 % FREEZE_CAP_S)
+            raise FrameLockError("main_loop_block 启用 %.2f s 后 main_counter 仍在变化或主线程没停在补丁上（主循环未停住），拒绝注入"
+                                 % (PARK_CAP_S if parked is False else FREEZE_CAP_S))
         return frozen
 
     def _lock(self, result: RemoteResult, state: List[bool], at_tick: Optional[int],

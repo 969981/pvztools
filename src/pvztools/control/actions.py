@@ -491,7 +491,7 @@ class Actions:
 
     # -- plants --------------------------------------------------------------------
     def put_plant(self, row: int, col: int, plant: Union[int, str, PlantType], imitater: bool = False,
-                  wake: bool = True, grow: bool = True) -> Optional[int]:
+                  wake: bool = True, grow: bool = True, morph: bool = True) -> Optional[int]:
         """Plant ``plant`` at 1-based ``(row, col)``; returns the new plant's
         array index (``None`` inside a batch).  ``wake`` wakes a mushroom that
         would sleep on a day scene; ``grow`` arms potato mines / sun-shrooms
@@ -511,7 +511,7 @@ class Actions:
         before = self.session.read_i32(board + self._board_field("plant_next_index")) \
             if self._batch is None else None
         frag = self.conv.put_plant(board, r, c, ptype, bool(imitater), challenge,
-                                   asm=self._asm(), terminate=False)
+                                   asm=self._asm(), terminate=False, morph=bool(morph))
         if wake and ptype in MAY_SLEEP and self.scene(board) in DAY_SCENES:
             self._emit_wake_eax(frag)
         if grow and ptype in GROW_PLANTS:
@@ -523,7 +523,8 @@ class Actions:
             return None
         if self.safety.dry_run:
             return before
-        return self._find_new_plant(before, r, c, ptype)
+        # morph=False：草地上是模仿者本身（48），320 拍后才变成 ptype
+        return self._find_new_plant(before, r, c, 48 if (imitater and not morph) else ptype)
 
     def _emit_wake_eax(self, frag: Fragment) -> None:
         """``push eax; mov <reg>, eax; push 0; call set_plant_sleeping; pop eax``

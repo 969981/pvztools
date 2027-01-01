@@ -92,10 +92,12 @@ pvztools shovel 1 1 --remote --yes
 pvztools lineup decode <阵型码> | show 3C八炮 | place 经典四炮 --remote --yes
 pvztools track parse|lint|expand|to-seml|to-avz <轨道>
 pvztools track run my.pvzt --input --yes          # --input 键控 / --remote 修改器 / --dry-run 只等待
+pvztools track run my.pvzt --remote --pay --yes   # --pay：修改器种植也要有卡、扣阳光、走冷却
 pvztools reactive --policy p6 --cobs 29,59 --input --yes
 pvztools play --lineup 3C八炮 --track "P4: PP|PP|PP|PP (869|869|869|869)" --cob-col 8 --remote --yes
 pvztools campaign [N|auto] --remote --yes         # 连续自动推冒险关（掉落自动拾取、戴夫对话自动过）
 pvztools chooser clear|pick 1 16 14|start|select 1,16,14 --yes
+pvztools chooser pick 15 模仿者毁灭菇 --yes        # 模仿者：「模仿者X」或 X 的编号 + 49（GOTY 1096）
 pvztools window info|front|calibrate
 pvztools bench-clock --seconds 10
 ```
@@ -120,6 +122,8 @@ pvztools bench-clock --seconds 10
 AsmVsZombies (AvZ)、lmintlcx/pvz、pvzclass、PvZ-Emulator、Seml、re-plants、LonelyStar / 囧丫乙 阵型库（ArrayDesign）、白菜 / Be2SiO4 / 轨道读本 等社区工作。本项目站在他们的肩膀上。
 
 特别感谢 **3C妹妹**（3C八炮无尽阵型）与 **1437大帝**（1437 完美阵型与文本格式）——他们的作品直接启发了本项目的默认阵型与 1437 阵型格式。
+
+阵型库之外另收的几套阵（`pvztools/data/lineups_extra.json`，编号 1000 起）逐条写了出处：经典十炮的无高坚果变体（改自 ArrayDesign）、天台十一炮（渐强《新轨道读本》图 28）、真水无八炮（12火星人）。
 
 ### 免责声明
 
@@ -205,6 +209,8 @@ Exit codes: 0 ok, 1 bad arguments, 2 lint errors, 3 game not running / not in a 
 AsmVsZombies (AvZ), lmintlcx/pvz, pvzclass, PvZ-Emulator, Seml, re-plants, the LonelyStar / 囧丫乙 lineup database (ArrayDesign), 白菜 / Be2SiO4 / 轨道读本 and the wider community. This project stands on their work.
 
 Special thanks to **3C妹妹** (the 3C-cob endless lineup) and **1437大帝** (the 1437 perfect lineup and its text format) — their work directly inspired this project's default lineups and the 1437 lineup format.
+
+A few lineups outside that catalogue ship in `pvztools/data/lineups_extra.json` (indexes from 1000), each entry naming its source: a ten-cob variant derived from ArrayDesign, the roof eleven-cob from 渐强's 《新轨道读本》 (figure 28), and 12火星人's fog eight-cob.
 
 ### Disclaimer
 

@@ -76,7 +76,7 @@ def test_fodder_action_resolved_by_remote_backend():
     class FakeActions:
         observer = fake
 
-        def put_plant(self, row, col, plant, imitater=False):
+        def put_plant(self, row, col, plant, imitater=False, **kw):
             calls.append((row, col, int(plant), imitater))
 
     RemoteBackend(FakeActions()).plant_card(None, 6, 9)

@@ -54,7 +54,8 @@ HEADER_KEYS = ("scene", "rhythm", "dialect", "cards", "zombies", "protect", "lin
 
 _FULLWIDTH = str.maketrans({"：": ":", "，": ",", "～": "~", "＠": "@", "＆": "&", "；": ";", "＃": "#"})
 _HEADER_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$")
-_WAVE_RE = re.compile(r"^[wW](?=\d|\s|$)")
+# 大写 W 后面跟空格是窝瓜（squash）的操作行，不是波次头（第 10 期踩到：「W 150 @ 2 8」整行被当成新的一波）
+_WAVE_RE = re.compile(r"^(?:[wW](?=\d)|w(?=\s|$))")
 _INT_RE = re.compile(r"^\d+$")
 _ARITH_RE = re.compile(r"^[0-9+\-*/() ]+$")
 _SMART_SUFFIX_RE = re.compile(r"^([A-Za-z']+)_(NUM|POS)$")

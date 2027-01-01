@@ -720,3 +720,21 @@ def test_live_set_sun_and_revert():
         assert s.read_i32(addr) == before
         assert [e.what for e in safety.journal] == ["write", "revert"]
         print("live: ui=%d sun %d -> 999 -> %d at 0x%x" % (ui, before, s.read_i32(addr), addr))
+
+
+def test_seed_was_planted_mirrors_the_game(profile, sess):
+    """Writer.seed_was_planted: times used + 1, refreshing, counter from 0, not usable."""
+    w = Writer(sess, profile, live_safety())
+    sp = profile.objects["seed_packet"]
+    f = sp.fields
+    pkt = SEEDS + profile.objects["seed_bank"].fields["packets"] + 1 * sp.stride
+    sess.poke(pkt + f["times_used"], struct.pack("<i", 4))
+    sess.poke(pkt + f["cd_elapsed"], struct.pack("<i", 700))
+    sess.poke(pkt + f["usable"], b"\x01\x00")
+    w.seed_was_planted(1, 5000)
+    assert struct.unpack("<i", sess.read(pkt + f["times_used"], 4))[0] == 5
+    assert struct.unpack("<i", sess.read(pkt + f["cd_total"], 4))[0] == 5000
+    assert struct.unpack("<i", sess.read(pkt + f["cd_elapsed"], 4))[0] == 0
+    assert sess.read(pkt + f["usable"], 1) == b"\x00" and sess.read(pkt + f["refreshing"], 1) == b"\x01"
+    with pytest.raises(PermissionDenied):
+        Writer(sess, profile, Safety()).seed_was_planted(1, 5000)

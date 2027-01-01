@@ -467,7 +467,8 @@ def find_lineup_entries(entries: List[Dict[str, Any]], key: str) -> List[Dict[st
     """Select by exact index, exact name, then case-insensitive substring of the name."""
     if key.isdigit():
         idx = int(key)
-        return [e for e in entries if e.get("index") == idx] or ([entries[idx]] if idx < len(entries) else [])
+        return [e for e in entries if e.get("index") == idx] or (
+            [entries[idx]] if idx < len(entries) and "index" not in entries[idx] else [])
     exact = [e for e in entries if e.get("name") == key]
     if exact:
         return exact
@@ -482,6 +483,10 @@ def cmd_lineup_show(args: argparse.Namespace) -> int:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"lineup database not found: {path} (pass --db PATH)")
     entries = load_lineup_db(path)
+    if not args.db:  # the bundled catalogue: also search the bundled extras (index >= 1000)
+        from pvztools.data import load_extra_lineups
+
+        entries = entries + load_extra_lineups()
     found = find_lineup_entries(entries, args.name)
     if not found:
         raise LookupError(f"no lineup matching {args.name!r} in {path}")
@@ -495,6 +500,8 @@ def cmd_lineup_show(args: argparse.Namespace) -> int:
             print()
         lineup = parse_lineup_string(entry["raw"])
         print(f"[{entry.get('index')}] {entry.get('name')}  map: {entry.get('map', '')}")
+        if entry.get("credit"):
+            print(f"source: {entry.get('source')}  ({entry.get('credit')})")
         _print_lineup(lineup)
         print("code: " + encode_lineup_code(lineup))
     return EXIT_OK
@@ -1040,6 +1047,14 @@ def _backend_gate(args: argparse.Namespace, desc: str) -> Optional[str]:
     return mode
 
 
+def _pay_kw(args: argparse.Namespace, mode: Optional[str]) -> Dict[str, Any]:
+    """``{"pay": True}`` for ``--pay`` with the remote backend (the input
+    backend pays anyway; a dry run plants nothing)."""
+    if getattr(args, "pay", False) and mode == "remote" and not getattr(args, "dry_run", False):
+        return {"pay": True}
+    return {}
+
+
 def _write_report(path: Optional[str], payload: str) -> None:
     if path:
         with open(path, "w", encoding="utf-8") as f:
@@ -1103,7 +1118,8 @@ def cmd_track_run(args: argparse.Namespace) -> int:
         report = game.run_track(track, scene=args.scene, cobs=args.cobs, backend=mode,
                                 dry_run=args.dry_run, tolerance_cs=args.tolerance,
                                 late_policy=args.late_policy, lead_cs=args.lead_cs,
-                                on_event=on_event if not args.quiet else None, **ctx_kw)
+                                on_event=on_event if not args.quiet else None,
+                                **_pay_kw(args, mode), **ctx_kw)
         print(report.to_text())
         _write_report(args.report, report.to_json())
         return EXIT_OK
@@ -1154,7 +1170,8 @@ def cmd_play(args: argparse.Namespace) -> int:
                                  dry_run=args.dry_run, tolerance_cs=args.tolerance,
                                  late_policy=args.late_policy, auto_collect=not args.no_collect,
                                  foreground=not args.no_foreground, chooser=args.chooser, track_label=args.track,
-                                 on_event=None if args.quiet else _progress_event, **ctx_kw)
+                                 on_event=None if args.quiet else _progress_event,
+                                 **_pay_kw(args, mode), **ctx_kw)
         print(report.to_text())
         for st in (report.meta.get("steps") or []) if getattr(report, "meta", None) else []:
             print("  step %-16s %s" % (st.get("name"), st.get("result")))
@@ -1317,7 +1334,7 @@ def cmd_reactive(args: argparse.Namespace) -> int:
             return rc
         print("reactive %s: wave %d/%d clock %d backend=%s" % (args.policy, game.wave, game.total_waves, game.clock, mode))
         log = game.run_reactive(args.policy, args.cobs, args.waves, backend=mode, poll_ms=args.poll_ms,
-                                on_error=args.on_error)
+                                on_error=args.on_error, **_pay_kw(args, mode))
         for e in log.actions():
             print("  clock %d w%d %+dcs %s %s%s" % (e.time, e.wave, e.wave_time, e.kind, e.reason,
                                                      (" ERROR " + e.error) if e.error else ""))
@@ -1349,6 +1366,7 @@ def cmd_bench_clock(args: argparse.Namespace) -> int:
 def _executor_flags(q: argparse.ArgumentParser) -> None:
     q.add_argument("--input", action="store_true", help=_("help_input"))
     q.add_argument("--remote", action="store_true", help=_("help_remote"))
+    q.add_argument("--pay", action="store_true", help=_("help_pay"))
     q.add_argument("--yes", "-y", action="store_true", help=_("help_yes"))
     q.add_argument("--pid", type=int, help=_("help_pid"))
     q.add_argument("--report", metavar="OUT.json", help=_("help_report"))

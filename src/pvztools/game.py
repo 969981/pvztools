@@ -758,10 +758,15 @@ class Game:
             self._clock_obj = GameClock(self._observer)
         return self._clock_obj
 
-    def backend(self, mode: str = "input") -> Any:
+    def backend(self, mode: str = "input", *, pay: bool = False, auto_pot: bool = True) -> Any:
         """An :class:`~pvztools.control.backends.ActionBackend`:
         ``'input'`` posts mouse messages (needs ``attach(input=True)``);
-        ``'remote'`` calls game functions (needs ``attach(remote=True)``)."""
+        ``'remote'`` calls game functions (needs ``attach(remote=True)``).
+
+        Remote only: ``pay=True`` makes a planting need a ready card and
+        enough sun and charges both (default: free, no cooldown);
+        ``auto_pot`` puts a flower pot under a plant on a bare roof cell.
+        The input backend always plays by the game's rules."""
         if mode == "input":
             self._need_input("键控 input 后端")
             from pvztools.control.input_backend import InputBackend
@@ -778,7 +783,8 @@ class Game:
             self._need_remote("remote 后端")
             from pvztools.control.backends import RemoteBackend
 
-            return RemoteBackend(self.actions)
+            return RemoteBackend(self.actions, pay=bool(pay), writer=self._writer if pay else None,
+                                 auto_pot=bool(auto_pot))
         raise ValueError("backend must be 'input' or 'remote', got %r" % (mode,))
 
     def expand_context(self, scene: Any = None, cobs: Any = None, **kw: Any) -> Any:
@@ -819,13 +825,16 @@ class Game:
     def run_track(self, track_or_path: Any, *, scene: Any = None, cobs: Any = None,
                   backend: str = "input", dry_run: bool = False, tolerance_cs: int = 2,
                   late_policy: str = "warn", lead_cs: Optional[int] = None,
-                  on_event: Any = None, collector: Any = None, **ctx_kw: Any) -> Any:
+                  on_event: Any = None, collector: Any = None, pay: bool = False,
+                  **ctx_kw: Any) -> Any:
         """Run a track on the live game clock; returns an ``ExecutionReport``.
 
         ``backend`` = ``'input'`` (键控: PostMessage clicks, ``attach(input=True)``)
         or ``'remote'`` (修改器: remote calls, ``attach(remote=True)``).
         ``dry_run=True`` waits for every action but calls no backend (no
-        permission flag needed).  ``collector`` is an optional
+        permission flag needed).  ``pay=True`` (remote backend): plantings
+        cost sun and start the card's cooldown (see :meth:`backend`).
+        ``collector`` is an optional
         :class:`~pvztools.control.autocollect.AutoCollector` ticked on every
         clock poll.  Must be in a level.
         """
@@ -836,7 +845,7 @@ class Game:
         if dry_run and not (self.input if backend == "input" else self.remote):
             be = _NullBackend(backend)  # rehearsal without the permission flag
         else:
-            be = self.backend(backend)
+            be = self.backend(backend, pay=True) if pay else self.backend(backend)
         kw: Dict[str, Any] = dict(tolerance_cs=tolerance_cs, late_policy=late_policy, dry_run=dry_run)
         if lead_cs is not None:
             kw["lead_cs"] = lead_cs
@@ -849,7 +858,7 @@ class Game:
 
     def run_reactive(self, policy: Any = "p6", cob_targets: Any = None, duration_waves: int = 20, *,
                      backend: str = "input", poll_ms: int = 5, on_error: str = "warn",
-                     stop_wave: Optional[int] = None, **policy_kw: Any) -> Any:
+                     stop_wave: Optional[int] = None, pay: bool = False, **policy_kw: Any) -> Any:
         """Reactive execution (§6.2b): poll the board, let ``policy`` decide.
 
         ``policy`` is a name (``'p6'`` -> ``PSeriesPolicy``) or a policy
@@ -872,7 +881,7 @@ class Game:
         else:
             targets = [(r, float(c)) for r, c in _parse_cells(cob_targets)]
         pol = make_policy(policy, targets, **policy_kw) if isinstance(policy, str) else policy
-        be = PolicyBackend(self.backend(backend), self._observer)
+        be = PolicyBackend(self.backend(backend, pay=True) if pay else self.backend(backend), self._observer)
         runner = ReactiveRunner(None, be, self._observer, pol, poll_ms=poll_ms, on_error=on_error)
         if stop_wave is None:
             stop_wave = int(b.wave) + int(duration_waves)
@@ -933,7 +942,7 @@ class Game:
                    settle_s: float = 0.8, on_event: Any = None, auto_collect: bool = True,
                    foreground: Optional[bool] = None, chooser: str = "auto",
                    finish_level: bool = True, wait_ui_s: float = 20.0, award_wait_s: float = 120.0,
-                   track_label: Optional[str] = None, **run_kw: Any) -> Any:
+                   track_label: Optional[str] = None, pay: bool = False, **run_kw: Any) -> Any:
         """One call from wherever the game is to a finished level
         (:class:`~pvztools.control.play.PlaySession`, DESIGN §6.3):
 
@@ -968,7 +977,8 @@ class Game:
                               foreground=self._foreground if foreground is None else bool(foreground),
                               chooser=chooser, slot_types=slot_types, place=place, dry_run=dry_run,
                               settle_s=settle_s, on_event=on_event, finish_level=finish_level,
-                              wait_ui_s=wait_ui_s, award_wait_s=award_wait_s, track_label=track_label, **run_kw)
+                              wait_ui_s=wait_ui_s, award_wait_s=award_wait_s, track_label=track_label,
+                              pay=pay, **run_kw)
         return session.run()
 
     def campaign(self, n: int = 1, *, auto: bool = False, lineup: Any = None,

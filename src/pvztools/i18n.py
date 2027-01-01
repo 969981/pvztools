@@ -105,6 +105,10 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "zh": "修改器：远程调用（隐含 --write --patch）",
         "en": "modifier: remote calls (implies --write --patch)",
     },
+    "help_pay": {
+        "zh": "配合 --remote：种植要有卡、卡冷却好、阳光够，种完扣阳光并让卡进冷却（默认不扣不冷却）",
+        "en": "with --remote: a planting needs its card ready and enough sun, and is charged both (default: free)",
+    },
     "help_remote_inject": {
         "zh": "允许远程调用 / 代码注入（隐含 --write --patch）",
         "en": "allow remote calls / code injection (implies --write --patch)",

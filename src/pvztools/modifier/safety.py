@@ -106,6 +106,8 @@ FIELD_RANGES: Dict[str, Tuple[int, int]] = {
     "objects.seed_packet.cd_elapsed": (0, 1_000_000),
     "objects.seed_packet.cd_total": (0, 1_000_000),
     "objects.seed_packet.usable": (0, 1),
+    "objects.seed_packet.refreshing": (0, 1),
+    "objects.seed_packet.times_used": (0, 1_000_000),
     "objects.seed_packet.type": (0, 48),
     "objects.seed_packet.imitater_type": (0, 48),
     "objects.cursor.grab": (0, 100),
@@ -129,6 +131,7 @@ FIELD_WIDTHS: Dict[str, int] = {
     "objects.lawn_mower.dead": 1,
     "objects.grid_item.dead": 1,
     "objects.seed_packet.usable": 1,
+    "objects.seed_packet.refreshing": 1,
 }
 
 #: Safety level of a field (default "low").  "high" == touches save data or

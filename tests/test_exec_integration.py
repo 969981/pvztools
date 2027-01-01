@@ -207,7 +207,7 @@ def test_run_track_remote_backend_uses_put_plant(monkeypatch):
     class FakeActions:
         observer = fake
 
-        def put_plant(self, row, col, plant, imitater=False):
+        def put_plant(self, row, col, plant, imitater=False, **kw):
             calls.append(("put_plant", row, col, int(plant), imitater))
             return 7
 

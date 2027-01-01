@@ -263,23 +263,29 @@ class Convention(ABC):
     # -- plants --------------------------------------------------------------
     def put_plant(self, board: int, row: int, col: int, ptype: int, imitater: bool = False,
                   challenge: Optional[int] = None, asm: Any = None,
-                  terminate: bool = False) -> Fragment:
+                  terminate: bool = False, morph: bool = True) -> Fragment:
         """``Board::AddPlant`` (Toolkit §2.1).  GOTY / retail / zh families:
         ``push (imitater ? type : -1)``, ``push (imitater ? 48 : type)``,
         ``EAX=row``, ``push col``, ``EBP=board``, ``push EBP``, ``call``.
         The new plant pointer comes back in EAX.  ``imitater`` appends
         ``put_plant_imitater``; ``challenge`` (I, Zombie modes) appends
-        ``put_plant_iz_style``."""
+        ``put_plant_iz_style``.
+
+        ``morph=False`` (imitater only) skips ``put_plant_imitater`` and leaves
+        the game's own Imitater (type 48, ``imitaterType = ptype``) on the
+        lawn: like a card planted by hand it turns into ``ptype`` 320 cs later
+        (``Plant::UpdateImitater`` 0x46d140: 200 + the 120-cs ``anim_explode``).
+        The default (Toolkit) morphs at once."""
         # pre-check support / addresses BEFORE emitting anything, so a shared
         # (batch) builder is never left holding a dangling half sequence
         self._addr("put_plant")
-        if imitater:
+        if imitater and morph:
             self._precheck_put_plant_imitater()
         if challenge is not None:
             self._precheck_put_plant_iz_style()
         frag = self._new("put_plant", asm)
         self._emit_put_plant_core(frag, board, row, col, ptype, imitater)
-        if imitater:
+        if imitater and morph:
             self._emit_put_plant_imitater(frag)
         if challenge is not None:
             self._emit_put_plant_iz_style(frag, challenge)
@@ -619,6 +625,14 @@ class Convention(ABC):
         ``ClickedSeedInBank`` (``in_bank=True``) for the ``ChosenSeed`` at
         absolute address ``seed`` (NOT an index)."""
         raise self._unsupported("seed_chooser_click_seed", "unverified")
+
+    def seed_chooser_pick_imitater(self, chooser: int, seed: int, imitater_type: int,
+                                   pos: Any = None, asm: Any = None, terminate: bool = False) -> Fragment:
+        """Pick the Imitater as a copy of ``imitater_type``: what the Imitater
+        dialog does when a plant is clicked in it.  ``seed`` is the absolute
+        address of ``mChosenSeeds[48]``; ``pos`` the ``(x, y)`` the card
+        flies from (the Imitater button)."""
+        raise self._unsupported("seed_chooser_pick_imitater", "unverified")
 
     def seed_chooser_start(self, chooser: int, asm: Any = None, terminate: bool = False) -> Fragment:
         """``SeedChooserScreen::OnStartButton`` (*Let's Rock!*)."""

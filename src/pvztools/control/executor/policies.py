@@ -36,8 +36,11 @@ current wave's live zombies (see ``WorldView.wave_hp``).
 Huge waves (w10 / w20): the zombies of a flag wave spawn further right
 (§6.2 "出生点偏右"), so a pair fired at 341 lands ahead of the crowd.
 :class:`PSeriesPolicy` delays activation on those waves to
-``activate_at + HUGE_WAVE_EXTRA_DELAY`` (341 + 341 = 682), a conservative
-community value rather than a derived one; tune ``huge_wave_extra``.
+``activate_at + HUGE_WAVE_EXTRA_DELAY`` (341 + 341 = 682), the landing that
+was played on flag waves in P6 takes.  They do *not* spawn later (measured
+2026-12: 1-8 cs after the refresh, like any wave), so a policy whose
+``activate_at`` is already late (495 or more) should pass
+``huge_wave_extra=0``.
 """
 from __future__ import annotations
 

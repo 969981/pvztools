@@ -263,9 +263,11 @@ def _cobs(plan, wave):
 
 
 def test_rhythm_cob_effect_function():
-    from pvztools.schema.track.expand import HUGE_WAVE_DELAY, WAVE_MIN_CS, rhythm_cob_effect
+    from pvztools.schema.track.expand import WAVE_MIN_CS, huge_wave_cob_effect, rhythm_cob_effect
 
-    assert WAVE_MIN_CS == 601 and HUGE_WAVE_DELAY == 341
+    assert WAVE_MIN_CS == 601
+    # flag waves: early P6 landings move to 682, P5 (495) / P4 (669) / ice (950) stay
+    assert [huge_wave_cob_effect(t) for t in (341, 401, 494, 495, 669, 950)] == [682, 682, 682, 495, 669, 950]
     assert rhythm_cob_effect(None) is None
     assert rhythm_cob_effect(600) is None  # shorter than the 601 minimum: caller uses 341
     assert rhythm_cob_effect(601) == 401
@@ -280,15 +282,16 @@ def test_p4_activation_lands_at_length_minus_200():
         cobs = _cobs(plan, w)
         assert len(cobs) == 2 and all(a.effect_cs == 669 and a.operation_cs == 296 for a in cobs), w
     assert not codes(plan, "COB_SHORTAGE") and not codes(plan, "RHYTHM_LENGTH_UNKNOWN")
-    # huge waves spawn later: +341
+    # huge waves: 669 is late enough, nothing is added
     for w in (10, 20):
-        assert all(a.effect_cs == 669 + 341 and a.operation_cs == 296 + 341 for a in _cobs(plan, w)), w
+        assert all(a.effect_cs == 669 and a.operation_cs == 296 for a in _cobs(plan, w)), w
 
 
 def test_p6_601_lands_at_401_and_600_keeps_341():
     # L = 601 -> 401 (op 28); the AvZ P6 convention (-32 / land 341) is equivalent
     plan = expand(parse_shorthand("P6: PP|PP|PP|PP|PP|PP (601|601|601|601|601|601)"), ExpandContext("PE", cob_positions=COBS_12))
     assert all(a.effect_cs == 401 and a.operation_cs == 28 for a in _cobs(plan, 1))
+    assert all(a.effect_cs == 682 for w in (10, 20) for a in _cobs(plan, w))  # early landing: moved
     assert not codes(plan, "COB_SHORTAGE")
     # "6" parses as 600 (< 601 minimum): the 341 floor applies
     plan = expand(parse_shorthand("P6: PP|PP|PP|PP|PP|PP (6|6|6|6|6|6)"), ExpandContext("PE", cob_positions=COBS_12))
@@ -303,7 +306,7 @@ def test_ch6_ice_wave_pp_lands_at_950():
     assert len(w2) == 2 and all(a.effect_cs == 950 and a.operation_cs == 950 - 373 for a in w2)
     ice = [a for a in plan.actions if a.wave == 2 and a.kind == "ice"]
     assert len(ice) == 1 and ice[0].effect_cs == DEFAULT_ICE_EFFECT_CS  # pre-phase ice unchanged
-    assert all(a.effect_cs == 950 + 341 for a in _cobs(plan, 10))
+    assert all(a.effect_cs == 950 for a in _cobs(plan, 10))  # late enough: kept
     # closing waves keep the computed value
     assert all(a.effect_cs == 401 for a in _cobs(plan, 9))
 
@@ -358,7 +361,7 @@ def test_unknown_length_without_activation_keeps_natural_minimum():
 
 
 def test_wave_starts_add_huge_wave_banner_and_delay():
-    from pvztools.schema.track.expand import HUGE_WAVE_DELAY, _layout_waves, _wave_starts
+    from pvztools.schema.track.expand import _layout_waves, _wave_starts
     from pvztools.schema.timing import HUGE_WAVE_RED_TEXT
 
     ctx = ExpandContext("PE", cob_positions=COBS_8, wave_count=20)
@@ -367,5 +370,8 @@ def test_wave_starts_add_huge_wave_banner_and_delay():
     starts = _wave_starts(layout, ctx, issues)
     assert starts[9] - starts[8] == 869
     assert starts[10] - starts[9] == 869 + HUGE_WAVE_RED_TEXT     # w9 closes with the banner
-    assert starts[11] - starts[10] == 869 + HUGE_WAVE_DELAY       # w10 activation is delayed
+    assert starts[11] - starts[10] == 869                          # 669 is kept on w10
     assert starts[20] - starts[19] == 869 + HUGE_WAVE_RED_TEXT
+    layout = _layout_waves(parse_shorthand("P6: PP|PP|PP|PP|PP|PP (601|601|601|601|601|601)"), ctx, issues)
+    starts = _wave_starts(layout, ctx, issues)
+    assert starts[11] - starts[10] == 601 + (682 - 401)           # w10 activation is moved

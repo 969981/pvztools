@@ -10,9 +10,9 @@ time, plus a list of :class:`Diagnostic` issues. Nothing here raises for
 Rules implemented (§7):
 
 1. Shorthand cycles are tiled over waves ``1..wave_count`` in selector
-   order. Huge waves (w10/w20) get ``HUGE_WAVE_DELAY`` added to their
-   untimed cob landings (rule 7); closing waves (w9/w19) are only
-   *annotated* with ``info`` issues.
+   order. On huge waves (w10/w20) an untimed activating cob that would land
+   early is moved to ``HUGE_WAVE_COB_EFFECT_CS`` (rule 7); closing waves
+   (w9/w19) are only *annotated* with ``info`` issues.
 2. Cannon assignment by a ready queue keyed on last fire time. On the
    roof (RE/ME) cannons are split by column into 风炮 (slope, tail column
    ≤ ``ROOF_SLOPE_MAX_COL``) and 平炮 (flat); a shot prefers the class that
@@ -26,8 +26,8 @@ Rules implemented (§7):
 6. Allocation failures are reported as issues, never exceptions.
 7. Untimed shorthand cobs: the activating group of a wave of known length
    ``L`` lands at ``max(341, L - 200)`` (:func:`rhythm_cob_effect`); S/B/D
-   companions are placed relative to it; huge waves add ``HUGE_WAVE_DELAY``;
-   unknown length -> 341 plus an ``info:RHYTHM_LENGTH_UNKNOWN`` issue.
+   companions are placed relative to it; on huge waves the landing goes
+   through :func:`huge_wave_cob_effect`; unknown length -> 341 plus an ``info:RHYTHM_LENGTH_UNKNOWN`` issue.
 
 Time resolution for ``.pvzt`` ops: windows (``539~619``) take the window
 start; relative times (``+N``) resolve against the previous action of the
@@ -81,10 +81,12 @@ __all__ = [
     "REFRESH_DELAY_CS",
     "ACTIVATE_EARLIEST_CS",
     "WAVE_MIN_CS",
-    "HUGE_WAVE_DELAY",
+    "HUGE_WAVE_COB_EFFECT_CS",
+    "HUGE_WAVE_KEEP_FROM_CS",
     "SYNC_BEFORE_CS",
     "SYNC_DELAY_CS",
     "rhythm_cob_effect",
+    "huge_wave_cob_effect",
     "ROOF_SLOPE_MAX_COL",
     "mirror_row",
     "roof_cannon_class",
@@ -115,17 +117,29 @@ KIND_COFFEE = "coffee"  # synthetic action kind for day-scene mushrooms
 REFRESH_DELAY_CS = 200
 ACTIVATE_EARLIEST_CS = 401
 WAVE_MIN_CS = ACTIVATE_EARLIEST_CS + REFRESH_DELAY_CS  # 601
-# COMMUNITY CONVENTION, NOT a derived game constant: huge waves (w10/w20)
-# spawn their zombies later and AvZ / Be2SiO4 practice delays the activation
-# by one more "341". Unverified against the binary (the source map has no
-# flag-wave spawn timing); treat as conservative.
-HUGE_WAVE_DELAY = 341
+# Huge waves (w10 / w20). MEASURED 2026-12 on recorded Survival: Endless rounds
+# (652 flag-wave zombies, 6615 others): they appear 1-8 cs after the refresh,
+# the same as on any other wave; they are only placed further right (median x
+# 842 against 804). So an early P6-style landing (341-401) is ahead of the
+# crowd, while a later one needs no change: 669 (P4) and 495 (roof P5) were
+# played on flag waves and work. P6 was played with 682. Up to 0.3.0 every
+# flag-wave landing got +341; P4 then landed at 1010, after the bungees had
+# left the ground.
+HUGE_WAVE_KEEP_FROM_CS = 495
+HUGE_WAVE_COB_EFFECT_CS = 682
 # Relative defaults of the companion cob groups (community convention):
 # S (sync) lands on the same tick as the activating group, B (before) lands
 # SYNC_BEFORE_CS earlier, D (delay) lands SYNC_DELAY_CS later. TODO: these
 # two spacings are placeholders; real tracks write explicit times.
 SYNC_BEFORE_CS = 100
 SYNC_DELAY_CS = 100
+
+
+def huge_wave_cob_effect(effect_cs: int) -> int:
+    """Landing time on w10 / w20 of an activating cob that would land at
+    ``effect_cs`` on an ordinary wave: unchanged from
+    ``HUGE_WAVE_KEEP_FROM_CS`` (495) on, else ``HUGE_WAVE_COB_EFFECT_CS`` (682)."""
+    return effect_cs if effect_cs >= HUGE_WAVE_KEEP_FROM_CS else HUGE_WAVE_COB_EFFECT_CS
 
 
 def rhythm_cob_effect(length_cs: Optional[int]) -> Optional[int]:
@@ -270,7 +284,7 @@ def _layout_waves(track: Track, ctx: ExpandContext, issues: List[Diagnostic]) ->
         for wave_no in range(1, ctx.wave_count + 1):
             out[wave_no] = by_index[(wave_no - 1) % n + 1]
             if is_huge_wave(wave_no):
-                issues.append(Diagnostic("info", "HUGE_WAVE", f"w{wave_no} is a huge wave; cycle entry {(wave_no - 1) % n + 1} applied with +{HUGE_WAVE_DELAY}cs on untimed cobs", wave_no))
+                issues.append(Diagnostic("info", "HUGE_WAVE", f"w{wave_no} is a huge wave; cycle entry {(wave_no - 1) % n + 1} applied; untimed cobs that would land before {HUGE_WAVE_KEEP_FROM_CS}cs land at {HUGE_WAVE_COB_EFFECT_CS}cs", wave_no))
             elif is_closing_wave(wave_no):
                 issues.append(Diagnostic("info", "CLOSING_WAVE", f"w{wave_no} is a closing wave; cycle entry {(wave_no - 1) % n + 1} applied unchanged (closing usually delayed)", wave_no))
         return out
@@ -325,7 +339,9 @@ def _wave_starts(layout: Dict[int, Wave], ctx: ExpandContext, issues: List[Diagn
                 what = "activated" if activated else "natural"
                 issues.append(Diagnostic("info", "LEN_MISSING", f"w{wave_no} has no length; assuming {what} minimum {length}cs for CD checks", wave_no))
         if is_huge_wave(wave_no) and activated:
-            length += HUGE_WAVE_DELAY  # rule 7: the activation is delayed, so is the refresh
+            # rule 7: a postponed activation postpones the refresh as well
+            base = rhythm_cob_effect(_wave_length(wave)) or DEFAULT_COB_EFFECT_CS
+            length += huge_wave_cob_effect(base) - base
         if is_huge_wave(wave_no + 1):
             # w9 / w19: the "A huge wave..." banner runs before w10 / w20
             # refreshes, whatever activated the closing wave
@@ -424,7 +440,7 @@ def _resolve_half(
         if untimed_cobs and length_cs is None:
             issues.append(Diagnostic("info", "RHYTHM_LENGTH_UNKNOWN", f"w{wave_no} has no length; activating cob defaults to landing {DEFAULT_COB_EFFECT_CS}cs (601 wave)", wave_no, untimed_cobs[-1].symbol))
     if is_huge_wave(wave_no):
-        base_cob += HUGE_WAVE_DELAY
+        base_cob = huge_wave_cob_effect(base_cob)
     for op in half.ops:
         if op.kind == KIND_NATURAL:
             continue

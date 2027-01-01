@@ -30,7 +30,8 @@ rounds (`Challenge::mSurvivalStage`, `[board+0x178]+0x6C`); flags = 2 x stage in
 stages 1, 51 and 501 (4, 11 and 11 types). (b) A new run the same night: the types of 52 stages (0-40, 45, 50, 51, 55, 60, 70,
 80, 100, 150, 250, 500) were computed from the seed read out of memory and written to a file; the game was then made to pick
 each stage itself (`Board::InitZombieWaves` at the chooser): 52 of 52 identical. (c) Four new Endless games: stage 0 was
-0, 2, 4 every time. The model is `poc-shot/spawn/spawn_model.py` in the video workspace.
+0, 2, 4 every time. The model ships as `pvztools.schema.survival_spawn` (`level_seed`, `pick_types`, `wave_budget`) since
+0.3.1; its tests use the run of check (b).
 
 ## 2. How many zombies a wave gets
 
@@ -122,6 +123,35 @@ Read from the exe and checked with two full Survival: Endless rounds (classic tw
   The water does **not** look frozen on screen.
 - **P6 wave length.** Cobs landing 341 cs after the refresh gave 600-602 cs ordinary waves (882 for wave 10 with the
   682 landing); 46 of 46 cobs fired on time, none waited for reload (a cannon fires every sixth wave, about 3606 cs > 3475).
+  The true minimum is **601**, not 600: in 0x4171F0 the countdown is decremented first and the health check needs
+  `start - countdown > 400` (strictly), so the earliest clamp to 200 is on tick 401 and the wave comes on tick 601
+  (`WAVE_MIN_LEN`).  The 600 / 602 readings are the logger's +-1: it polls memory from outside the game and reads the
+  clock and the wave number at slightly different moments.  Use the exe for tick-exact rules and measurements only to agree
+  within one tick.
 - **pvztools bug found here.** The remote backend's `put_plant` wakes day mushrooms, so an Ice-shroom planted at
   `effect - 299` for its coffee bean went off 100 cs after planting instead.  Fixed: the executor now plants a mushroom
-  that has its own coffee bean asleep (`plant_card(..., asleep=True)`).  Not yet re-measured live.
+  that has its own coffee bean asleep (`plant_card(..., asleep=True)`).  Confirmed on a round recorded after the fix
+  (take91 of the video workspace): the ice took effect 299 cs after its coffee bean.
+
+## Addendum, 2026-12-31: timings measured on the recorded rounds
+
+From the logger's records (zombies sampled every 10 cs) of Survival: Endless rounds at 100 flags or more; pool unless noted.
+These are measurements, not program constants; they agree with the exe where the exe was read.
+
+- **Flag waves do not spawn later.** The zombies of waves 10 and 20 are first seen 1-8 cs after the refresh (652 zombies in
+  7 rounds), ordinary waves 0-9 cs (6615 zombies).  Only the place differs: median x 842 against 804.  The old rule "flag
+  wave = ordinary landing + 341" was therefore wrong for late landings.  Played on flag waves: 669 (P4, two rounds), 495
+  (roof P5), 682 (P6, two rounds), 300 (fog eight-cob).  With 1010 (= 669 + 341) the cobs missed the bungees, which are on
+  the ground from about 380 to 810 cs after the refresh.  `expand.huge_wave_cob_effect` now keeps a landing of 495 or later
+  and moves an earlier one to 682.
+- **Backup dancers** first appear 341-396 cs after the refresh in ordinary waves (918 dancers) and from 342 on in flag waves
+  (54): the 342 of the reader's table (`schema.threats`) holds.
+- **Dolphin riders** dive 137-350 cs after the refresh (flag waves 248-401) and cannot be hit for about 290 cs.
+- **A bungee** of an ordinary wave is in the air until about 383 cs after the refresh and on the ground until about 678.
+- **Card pre-charge.** `SeedPacket::SetPacketType` (0x4981D0) starts 5000-class cards at 3500 and 3000-class cards at 2000
+  -- but not in a Survival round after the first: it tests `[[board+0x178]+0x6C] >= 1` and skips the pre-charge, so every
+  card is ready when such a round starts (`timing.CARD_PRECHARGE`).
+- **Crater and ladders** (exe): a doom's crater timer is 18000 (`timing.DOOM_CRATER_CS`).  An explosion takes the ladders
+  around the cell its centre is in -- cherry and cob 1 cell each way, doom 3 (`Board::KillAllZombiesInRadius`, 0x421460, the
+  grid-item loop); a jalapeno burns every ladder on its row (0x46C900).  The track linter warns about both
+  (`CRATER_BLOCKED`, `LADDER_LOST`).
