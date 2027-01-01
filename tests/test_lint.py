@@ -397,3 +397,56 @@ def test_card_cd_hard_fodder_counts_every_fodder_card():
     body = "w1 len 601\n  C 539~619 @ 1256 9\n  PP 225 @ 25 9\n"
     assert codes(lint(pvzt(body, "scene: PE\ncards: IINAW LPccc\n")), "CARD_CD") == []
     assert codes(lint(pvzt(body, "scene: PE\ncards: IINAW LPcc\n")), "CARD_CD") != []
+
+
+# --- CRATER_BLOCKED / LADDER_LOST (0.3.1) -------------------------------------------
+
+
+def test_crater_blocks_the_same_cell_for_18000cs():
+    body = "\n".join("w%d len 1800\n  N 400 @ 3 9" % w for w in range(1, 13))
+    d = [x for x in lint(pvzt(body, "scene: NE\n")) if x.code == "CRATER_BLOCKED"]
+    # w1 blast at 400; w2..w10 replant on the crater; w11 plants at 18300 (effect 18400 - 100), crater gone at 18400
+    assert [x.wave for x in d] == list(range(2, 12)) and all(x.level == WARNING for x in d)
+    assert "(3,9)" in d[0].message and "18000" in d[0].message
+    # two cells taken in turn, 9100 apart: each cell is reused after 18200
+    two_cells = "\n".join("w%d len 9100\n  N 400 @ %d 9" % (w, 3 if w % 2 else 4) for w in range(1, 7))
+    assert codes(lint(pvzt(two_cells, "scene: NE\n")), "CRATER_BLOCKED") == []
+
+
+def test_crater_blocks_other_cards_and_expires():
+    body = "w1 len 1800\n  N 400 @ 2 8\nw2 len 1800\n  A 500 @ 2 8\n  A 500 @ 3 8\n"
+    d = only(lint(pvzt(body, "scene: NE\n")), "CRATER_BLOCKED")
+    assert d.wave == 2 and d.op == "A"
+    late = "w1 len 18500\n  N 400 @ 2 8\nw2 len 1800\n  A 500 @ 2 8\n"
+    assert codes(lint(pvzt(late, "scene: NE\n")), "CRATER_BLOCKED") == []
+
+
+def _ladder_header(scene="PE", ladders=((1, 6), (5, 6))):
+    from pvztools.schema.lineup import Cell, Lineup, encode_lineup_code
+
+    cells = tuple(Cell(row=r, col=c, shell=30, props=("ladder",)) for r, c in ladders)
+    return "scene: %s\nlineup: %s\n" % (scene, encode_lineup_code(Lineup(scene=scene, cells=cells)))
+
+
+def test_ladder_lost_by_cob_cherry_jalapeno_doom():
+    head = _ladder_header()
+    # centre in column 8 (7.5 rounds up): columns 7..9 -> the ladders in column 6 are safe
+    assert codes(lint(pvzt("w1 len 869\n  PP 669 @ 25 7.5\n", head)), "LADDER_LOST") == []
+    # centre in column 7: rows 1..3 x columns 6..8 -> (1,6) goes; reported once for the repeated shot
+    d = only(lint(pvzt("w1 len 869\n  P 669 @ 2 7\nw2 len 869\n  P 669 @ 2 7\n", head)), "LADDER_LOST")
+    assert d.level == WARNING and d.wave == 1 and "(1,6)" in d.message and "(5,6)" not in d.message
+    d = only(lint(pvzt("w1 len 869\n  PP 669 @ 25 6.4\n", head)), "LADDER_LOST")
+    assert "(1,6)" in d.message and "(5,6)" in d.message
+    # jalapeno: the whole row, whatever the column; another row is untouched
+    d = only(lint(pvzt("w1 len 869\n  A' 400 @ 5 9\n  A' 400 @ 3 9\n", head)), "LADDER_LOST")
+    assert "(5,6)" in d.message and "整路" in d.message
+    # cherry: like a cob, around its own cell
+    d = only(lint(pvzt("w1 len 869\n  A 400 @ 2 7\n  A 400 @ 3 8\n", head)), "LADDER_LOST")
+    assert "(1,6)" in d.message and "樱桃" in d.message
+    # doom: 3 cells each way
+    d = lint(pvzt("w1 len 1800\n  N 400 @ 3 9\nw2 len 1800\n  N 400 @ 3 2\n", _ladder_header("NE", ((1, 6),))))
+    assert len(codes(d, "LADDER_LOST")) == 1 and "±3" in only(d, "LADDER_LOST").message
+    # squash and ice take no ladder; no lineup header, or no ladders in it: nothing to check
+    assert codes(lint(pvzt("w1 len 869\n  a 400 @ 1 6\n  I 1 @ 1 6\n", head)), "LADDER_LOST") == []
+    assert codes(lint(pvzt("w1 len 869\n  PP 669 @ 25 6.4\n")), "LADDER_LOST") == []
+    assert codes(lint(pvzt("w1 len 869\n  PP 669 @ 25 6.4\n", _ladder_header("PE", ()))), "LADDER_LOST") == []

@@ -5,6 +5,10 @@ from LonelyStar's web lineup designer (http://lonelystar.org/ArrayDesign).
 The working copy in ``docs/research/arraydesign-lineups.json`` is the same
 file; this one is the canonical copy shipped in the wheel.
 
+``lineups_extra.json`` -- a few lineups that are not in that catalogue
+(indexes from 1000), each with its own ``source`` / ``credit``;
+:func:`load_all_lineups` gives both lists together.
+
 ``jiuzhang.json`` -- 《九章阵华录》两副扑克 108 张卡：植吧公认的名阵谱系，
 每张带卡面评述与（可对上时）指回 ``lineups.json`` 的下标。
 
@@ -37,6 +41,10 @@ __all__ = [
     "lineups_path",
     "load_lineups",
     "load_lineups_raw",
+    "load_extra_lineups",
+    "load_all_lineups",
+    "extra_lineups_path",
+    "EXTRA_LINEUPS_FILE",
     "solutions_path",
     "load_solutions",
     "load_solutions_raw",
@@ -52,6 +60,7 @@ __all__ = [
 ]
 
 LINEUPS_FILE = "lineups.json"
+EXTRA_LINEUPS_FILE = "lineups_extra.json"
 SOLUTIONS_FILE = "solutions.json"
 JIUZHANG_FILE = "jiuzhang.json"
 
@@ -86,6 +95,11 @@ def lineups_path():
     return _resource_path(LINEUPS_FILE)
 
 
+def extra_lineups_path():
+    """Filesystem path of the bundled ``lineups_extra.json`` (``pathlib.Path``)."""
+    return _resource_path(EXTRA_LINEUPS_FILE)
+
+
 def solutions_path():
     """Filesystem path of the bundled ``solutions.json`` (``pathlib.Path``)."""
     return _resource_path(SOLUTIONS_FILE)
@@ -117,6 +131,19 @@ def load_lineups() -> List[Dict[str, Any]]:
     if not isinstance(entries, list):
         raise ValueError("%s: 期望 'lineups' 列表" % LINEUPS_FILE)
     return entries
+
+
+def load_extra_lineups() -> List[Dict[str, Any]]:
+    """Lineups outside the ArrayDesign catalogue (``index`` >= 1000; same
+    keys as :func:`load_lineups` plus ``source`` / ``credit`` / ``note``)."""
+    data = json.loads((files(__name__) / EXTRA_LINEUPS_FILE).read_text(encoding="utf-8"))
+    return list(data["lineups"])
+
+
+def load_all_lineups() -> List[Dict[str, Any]]:
+    """:func:`load_lineups` followed by :func:`load_extra_lineups` -- what a
+    lookup by name or index searches."""
+    return load_lineups() + load_extra_lineups()
 
 
 def load_solutions_raw() -> Dict[str, Any]:

@@ -1,4 +1,4 @@
-"""阵型目录：把打包的 LonelyStar 全库（363 阵）整理成 GUI 用的结构。
+"""阵型目录：把打包的 LonelyStar 全库（363 阵）和另收的几套（编号 1000 起）整理成 GUI 用的结构。
 
 每个阵按全局唯一 index 选择（放置时按编号解析，天然避开重名），
 可按场景（PE/DE/NE/FE/RE/ME）筛选、按名字搜索。
@@ -31,7 +31,7 @@ class LineupItem:
 def load_catalog() -> List[LineupItem]:
     """全部阵型，按 (场景顺序, index) 排序。库缺失时返回空表。"""
     try:
-        from pvztools.data import load_lineups
+        from pvztools.data import load_all_lineups as load_lineups
     except Exception:  # noqa: BLE001
         return []
     order = {s: i for i, s in enumerate(SCENES)}

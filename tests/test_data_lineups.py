@@ -5,6 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = str(ROOT / "src")
 
@@ -83,3 +85,43 @@ def test_lineups_path_from_a_zipped_install_stays_valid_after_return(tmp_path, m
     # the extraction is released only by the atexit stack
     D._EXTRACTED_PATHS.pop("test_zipped", None)
     D._EXTRACTED_PATHS.pop(D.LINEUPS_FILE, None)
+
+
+def test_extra_lineups_are_separate_and_found_by_name():
+    from pvztools.control import lineup_place
+    from pvztools.data import extra_lineups_path, load_all_lineups, load_extra_lineups, load_lineups
+    from pvztools.schema.lineup import parse_lineup_string
+
+    assert extra_lineups_path().is_file()
+    extra = load_extra_lineups()
+    assert [e["index"] for e in extra] == [1000, 1001, 1002]
+    assert len(load_lineups()) == 363 and len(load_all_lineups()) == 366      # the catalogue itself is untouched
+    cobs = {}
+    for e in extra:
+        assert e["source"] and e["credit"] and e["cells"]
+        lu = parse_lineup_string(e["raw"])
+        assert lu.scene == e["scene"]
+        cobs[e["name"]] = len(lu.cobs())
+        assert sum(1 for c in e["cells"] if c["name"] == "Cobcannon") == len(lu.cobs())
+    assert cobs == {"经典十炮·无高坚果": 10, "天台十一炮": 11, "真水无八炮": 8}
+    # the ten-cob variant = catalogue [80] without the tall-nuts and lily pads of water column 7
+    base = parse_lineup_string(load_lineups()[80]["raw"])
+    mine = parse_lineup_string(extra[0]["raw"])
+    gone = {(c.row, c.col) for c in base.cells} - {(c.row, c.col) for c in mine.cells}
+    assert gone == {(3, 7), (4, 7)} and base.cobs() == mine.cobs()
+    # lookups: by name, by index; the plain "经典十炮" still means the catalogue entry
+    lu = lineup_place.load_lineup("天台十一炮")
+    assert lu.name == "天台十一炮" and lu.source == "pvztools-extra[1001]" and len(lu.cobs()) == 11
+    assert lineup_place.load_lineup("1002").name == "真水无八炮"
+    assert lineup_place.load_lineup("3C八炮").source.startswith("arraydesign[")
+    assert len(lineup_place.load_lineup("80").cobs()) == 10 and lineup_place.load_lineup("80").name == "经典十炮"
+    with pytest.raises(LookupError):
+        lineup_place.load_lineup("999")
+
+
+def test_cli_lineup_show_finds_an_extra_lineup():
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([sys.executable, "-m", "pvztools", "lineup", "show", "真水无八炮"],
+                           cwd=d, env=_env(), capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    assert "[1002]" in r.stdout and "cobs: 8" in r.stdout and "12火星人" in r.stdout

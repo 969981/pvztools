@@ -81,6 +81,36 @@ class GotyConvention(Convention):
         frag.call_abs(target)
         return self._finish(frag, terminate)
 
+    def seed_chooser_pick_imitater(self, chooser: int, seed: int, imitater_type: int,
+                                   pos: Any = None, asm: Any = None, terminate: bool = False) -> Fragment:
+        """The body of the Imitater dialog's mouse-down handler (GOTY
+        ``0x491A40``, from ``0x491AA5`` on) without the dialog:
+
+        * ``mChosenSeeds[48].mSeedState = SEED_IN_CHOOSER (3)`` and
+          ``.mImitaterType = <plant>`` (``[chooser+0xC20]`` / ``[chooser+0xC30]``);
+        * ``.mX / .mY`` = the Imitater button's position (``pos``; only where
+          the card flies from);
+        * ``ClickedSeedInChooser(&mChosenSeeds[48])`` -- the ordinary pick;
+        * ``0x494D40`` (this=EDI): refresh the Imitater button.
+
+        The handler then closes the dialog; there is none here.  Offline
+        reading only -- not yet tried on the live game."""
+        frag = self._new("seed_chooser_pick_imitater", asm, notes=("unverified live",))
+        frag.mov_reg_imm32("ecx", seed)
+        frag.mov_regdisp_imm32("ecx", 0x24, 3)
+        frag.mov_regdisp_imm32("ecx", 0x34, int(imitater_type))
+        if pos is not None:
+            frag.mov_regdisp_imm32("ecx", 0x00, int(pos[0]))
+            frag.mov_regdisp_imm32("ecx", 0x04, int(pos[1]))
+        frag.push_imm32(seed)
+        frag.mov_reg_imm32("eax", chooser)
+        frag.call_abs(self._addr("chooser_clicked_seed_in_chooser"))
+        update = self.fn.get("chooser_update_imitater_button")
+        if update is not None:
+            frag.mov_reg_imm32("edi", chooser)
+            frag.call_abs(update)
+        return self._finish(frag, terminate)
+
     def seed_chooser_start(self, chooser: int, asm: Any = None, terminate: bool = False) -> Fragment:
         """GOTY ``0x493C70`` OnStartButton: ``push ebx; mov ebx,[esi+0xD28]``
         -- ``this`` in **ESI**, no stack args, plain ``ret``."""

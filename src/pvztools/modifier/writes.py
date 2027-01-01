@@ -344,6 +344,27 @@ class Writer:
         return self._write("objects.seed_packet[%d].cd_elapsed" % slot,
                            pkt + self._obj("seed_packet", "cd_elapsed"), elapsed)
 
+    def seed_was_planted(self, slot: int, cd_total: int) -> List[Change]:
+        """Put the card in ``slot`` on cooldown the way a real planting does.
+
+        Mirrors ``SeedPacket::WasPlanted`` (GOTY 1096: 0x497560) for an
+        ordinary seed bank: times used + 1, refreshing = 1, ``cd_total`` =
+        the plant's table value (``schema.timing.card_cd``), counter from 0,
+        usable = 0.  The game counts up by itself from there and lights the
+        card when the counter passes ``cd_total``.  Not for conveyor-belt
+        levels (their packets are removed, not cooled down)."""
+        self.safety.require_ui(self.session, self.profile, (3,), "seed_was_planted")
+        pkt = self.seed_packet(slot)
+        name = "objects.seed_packet[%d]." % slot
+        used = self._read(pkt + self._obj("seed_packet", "times_used"), 4, True)
+        return [
+            self._write(name + "times_used", pkt + self._obj("seed_packet", "times_used"), used + 1),
+            self._write(name + "cd_total", pkt + self._obj("seed_packet", "cd_total"), int(cd_total)),
+            self._write(name + "cd_elapsed", pkt + self._obj("seed_packet", "cd_elapsed"), 0),
+            self._write(name + "refreshing", pkt + self._obj("seed_packet", "refreshing"), 1, 1),
+            self._write(name + "usable", pkt + self._obj("seed_packet", "usable"), 0, 1),
+        ]
+
     def set_seed_type(self, slot: int, plant_type: int, imitater_type: Optional[int] = None) -> List[Change]:
         """Replace the card in ``slot`` (``seed_packet.type``; for the
         Imitater (48) also ``imitater_type``).  The game redraws the packet

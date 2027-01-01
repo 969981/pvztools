@@ -162,6 +162,7 @@ class PlaySession:
                  track_label: Optional[str] = None, on_event: Any = None,
                  firing: str = "plan", cob_cycle: float = 869, ignore_zombies: bool = True,
                  tail_timeout_s: float = 600.0, tail_policy: Optional[str] = None, quiet: bool = False,
+                 pay: bool = False,
                  sleep: Optional[Callable[[float], None]] = None,
                  clock: Optional[Callable[[], float]] = None,
                  menu_factory: Optional[Callable[[Any], Any]] = None,
@@ -192,6 +193,8 @@ class PlaySession:
         self.seeds = list(seeds) if seeds is not None else list(DEFAULT_SEEDS)
         self.cob_col = None if cob_col is None else float(cob_col)
         self.backend = backend
+        #: remote backend: plantings cost sun and start the card's cooldown
+        self.pay = bool(pay)
         self.auto_collect = bool(auto_collect)
         self.foreground = bool(foreground)
         self.chooser_mode = chooser
@@ -588,7 +591,7 @@ class PlaySession:
 
         ex_kw: Dict[str, Any] = {n: kw.pop(n) for n in self._EXECUTOR_KW if n in kw}
         plan = g.plan_track(self.track, **kw)
-        be = g.backend(self.backend)
+        be = g.backend(self.backend, pay=True) if self.pay else g.backend(self.backend)
         ex = PlannedExecutor(g.game_clock, be, plan, collector=self.collector,
                              tail_timeout_s=self.tail_timeout_s, tail_policy=self.tail_policy, **ex_kw)
         if self.on_event is not None:
@@ -607,6 +610,8 @@ class PlaySession:
         if self.executor is not None:
             report = self.executor.run()
         else:
+            if self.pay:
+                kw["pay"] = True
             report = self.game.run_track(self.track, backend=self.backend, dry_run=self.dry_run,
                                          on_event=self.on_event, collector=self.collector, **kw)
         self._step("execute", getattr(report, "stop_reason", None), t0)

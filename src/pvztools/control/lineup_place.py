@@ -236,7 +236,11 @@ def _may_sleep() -> Any:
 # ---------------------------------------------------------------------------
 
 def _load_db(path: Optional[str]) -> List[Dict[str, Any]]:
-    path = path or DEFAULT_DB
+    if not path:
+        # the bundled catalogue plus the bundled extras (data/lineups_extra.json, index >= 1000)
+        from pvztools.data import load_all_lineups
+
+        return load_all_lineups()
     if not os.path.isfile(path):
         raise FileNotFoundError("阵型库不存在：%s（用 db_path 指定）" % path)
     with open(path, encoding="utf-8") as f:
@@ -251,7 +255,7 @@ def _find(entries: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
     if key.isdigit():
         idx = int(key)
         hit = [e for e in entries if e.get("index") == idx]
-        return hit or ([entries[idx]] if idx < len(entries) else [])
+        return hit or ([entries[idx]] if idx < len(entries) and "index" not in entries[idx] else [])
     exact = [e for e in entries if e.get("name") == key]
     if exact:
         return exact
@@ -295,8 +299,9 @@ def load_lineup(name_or_index: Union[str, int, Lineup], db_path: Optional[str] =
         raise LookupError("%r 匹配多个阵型，请用编号：%s" % (key, names))
     e = found[0]
     lu = parse_lineup_string(e["raw"])
+    origin = "pvztools-extra[%s]" if e.get("credit") else "arraydesign[%s]"
     return Lineup(scene=lu.scene, cells=lu.cells, rake_row=lu.rake_row,
-                  name=e.get("name"), source="arraydesign[%s]" % e.get("index"), meta=dict(lu.meta))
+                  name=e.get("name"), source=origin % e.get("index"), meta=dict(lu.meta))
 
 
 def place_named(actions: Actions, name_or_index: Union[str, int, Lineup], db_path: Optional[str] = None,

@@ -181,7 +181,7 @@ frozen dataclass 快照；一次批量 RPM 读 Board 头 + 植物 / 僵尸数组
 
 **逻辑符**：`|` 分波；`-` 分"生效于触发刷新前 / 后"（触发刷新的炮归后面）；`/` 分上下半场（对称可省）；`~` 波动；波长写法两种：尾随 `869|869|869|869`（Be2SiO4）或括号 `(6, 21, 9)`（白菜 / 读本）。**单位推断**：≤100 视为秒（`6` = 600cs），否则 cs；评论区 `P5u: P|P|P|P|P 6|6|6|9|9` 就是这种写法。
 
-**约束常量**（`schema/timing`）：`2 al = 1 re`（每波两个运算量触发刷新，白菜）；炮 CD 3475cs、飞行 373cs（陆）/ 378（水路）/ 387（屋顶，AvZ；pvzscripts 按列 359–373【两套数值适用条件待核实】）；冰/核生效偏移 夜 100 / 昼 299，复制卡 +320，樱辣瓜 −100（AvZ DSL）；波长区间 [601, 2500]（Be2SiO4）/ 非旗帜波自然上限 3099（模拟器 `rand(600)+2500`）；w9/w19 倒计时 4500 + 红字 750；w20 5500；卡 CD 5000 / 3000 / 750（AvZ 注释 751【1 帧差待核实】）。
+**约束常量**（`schema/timing`）：`2 al = 1 re`（每波两个运算量触发刷新，白菜）；炮 CD 3475cs（= 发射动画 350 + 空膛 3000 + 充能动画 125，年度版 exe + 动画文件自查）、飞行 373cs（陆）/ 378（水路）/ 373（屋顶：年度版对玉米炮弹排除了斜坡修正，AvZ 的 387 是 1.0 的值，见 `schema/timing.py`）；冰/核生效偏移 夜 100 / 昼 299，复制卡 +320，樱辣瓜 −100（AvZ DSL）；波长区间 [601, 2500]（Be2SiO4；601 已对 exe 0x4171F0 自查：过了 400 拍（不含）才查血量，第 401 拍改 200，第 601 拍刷新）/ 非旗帜波自然上限 3099（模拟器 `rand(600)+2500`）；w9/w19 倒计时 4500 + 红字 750；w20 5500；卡 CD 5000 / 3000 / 750（AvZ 注释 751【1 帧差待核实】）。
 
 **节奏名**（《节奏命名体系修正方案》）作为元数据与校验预期：P 系 `P3/P4/P5/P5u/P6`；C 系（无炮）`C2/C3/C4`；S 系 `S3/S5/S6`；白昼双冰 `ch4/ch5/ch6/C6i`；夜间双冰 `C4u/C5u/邻C6u/对C6u/邻C7u`；I 系 `I4i/I6i`。
 
@@ -453,3 +453,11 @@ w20:
 - 门面 `Game.campaign(n=1, *, auto=False, lineup=None, cycle=869)`；CLI `pvztools campaign [N|auto] --remote --yes [--lineup NAME] [--cycle 869] [--no-collect] [--no-foreground] [--report out.json] [--md out.md]`（`--remote` 隐含 `--write --patch`，选卡另需窗口输入）。测试 1122 passed / 7 skipped。
 
 
+
+**0.3.1（2026-12-31 追加）**
+- **旗帜波的默认落点**（`schema.track.expand.huge_wave_cob_effect`）：旗帜波的僵尸和普通波一样在刷新后 1–8cs 出现（实测 652 只对 6615 只），只是出生点更靠右。算出来的落地 ≥ 495 不动，更早的改到 682。0.3.0 及以前一律 +341（`HUGE_WAVE_DELAY`，已删），P4 落在 1010，蹦极已飞走。反应式的 `policies.HUGE_WAVE_EXTRA_DELAY` 数值不变（341 + 341 = 682，P6 实打过），只改了说明。
+- **remote 后端的 pay 模式**（`RemoteBackend(actions, pay=True, writer=...)`、`Game.backend("remote", pay=True)`、`run_track / play_level / run_reactive(pay=True)`、CLI `--pay`）：种之前要卡在卡槽里、冷却好、阳光够，否则 `BackendError` 且不种；种完扣阳光、让卡进冷却（`Writer.seed_was_planted`，照 `SeedPacket::WasPlanted` 0x497560 写五个字段）。价格 `schema.timing.plant_cost`（表 `PLANT_COST` 读自 exe；生存无尽里紫卡每多一株 +50）。默认仍是不扣不冷却。
+- **屋顶自动垫花盆**（`auto_pot`，默认开）：屋顶上那一格没有花盆就先种一个；pay 模式下花盆也照价、照冷却。玉米炮占两格，两格都查。
+- **内存选卡支持模仿者**（`MemoryChooser.pick`）：写法 `植物编号 + 49`、`(植物, True)`、`"模仿者寒冰菇"`（`split_imitater`）。做法照模仿者对话框点下去那一段（0x491A40 自 0x491AA5 起）：`mChosenSeeds[48]` 的状态写 3、模仿对象写进 +0x34、起飞位置抄模仿者按钮，调 `ClickedSeedInChooser`，再调 0x494D40 刷新按钮。对话框的限制也照搬：只能模仿前 40 种、要已购买、坚不可摧里四种不行、卡槽里只能有一张。**只做了离线核对和假内存测试，还没在实机上点过。**
+- **lint 新增** `CRATER_BLOCKED`（核坑 18000cs）和 `LADDER_LOST`（辣椒整路、樱桃 / 炮 ±1 格、核 ±3 格；`lineup` 头里有梯子才查）。
+- **数据**：`schema.survival_spawn`（生存 / 无尽每轮出哪几种、每波多少点，实机先算后看 52 轮 + 43 轮全中）；`data/lineups_extra.json`（三套阵，编号 1000 起，`load_all_lineups()`）；`timing.CARD_PRECHARGE`（开局预充，生存第二轮起没有）、`DOOM_CRATER_CS`、`BLAST_LADDER_REACH` / `DOOM_LADDER_REACH`。

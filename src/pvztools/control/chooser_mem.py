@@ -108,6 +108,7 @@ import time
 import warnings
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
+from ..schema.enums import IMITATER_OFFSET
 from .actions import plant_label, resolve_plant
 from .backends import BackendError
 from .conv import Fragment, NotSupported, convention_for
@@ -118,7 +119,7 @@ __all__ = [
     "CHOSEN_SEEDS_OFF", "CHOSEN_STRIDE", "NUM_CHOSEN", "SEED_FLYING_TO_BANK", "SEED_IN_BANK",
     "SEED_FLYING_TO_CHOOSER", "SEED_IN_CHOOSER", "SEED_PACKET_HIDDEN", "CH_APP", "CH_BOARD",
     "CH_AGE", "CH_IN_FLIGHT", "CH_IN_BANK", "seeds_available_for_level",
-    "pointer_committed", "require_object",
+    "pointer_committed", "require_object", "split_imitater", "CH_IMITATER_BUTTON", "IMITATER_MAX_TYPE",
 ]
 
 # -- LawnApp (GOTY 1096) --------------------------------------------------------
@@ -135,6 +136,7 @@ CH_AGE = 0xD34             #: mSeedChooserAge
 CH_IN_FLIGHT = 0xD38       #: mSeedsInFlight
 CH_IN_BANK = 0xD3C         #: mSeedsInBank
 CH_CHOOSE_STATE = 0xD50    #: mChooseState (0 normal, 1 view lawn)
+CH_IMITATER_BUTTON = 0xB8  #: mImitaterButton (a widget: mX +0x10, mY +0x14)
 
 # -- ChosenSeed ----------------------------------------------------------------
 CS_TYPE = 0x20
@@ -172,6 +174,11 @@ MODE_SEEING_STARS = 0x16
 MODE_LAST_STAND = 0x1F
 MODE_ART_WALLNUT = 0x24
 MODE_ART_SUNFLOWER = 0x28
+#: the Imitater dialog lists plants 0..39 only (its hit test 0x491500 stops at 0x27)
+IMITATER_MAX_TYPE = 39
+#: ... and in Last Stand refuses these (0x491A78: sunflower, puff-, sun-, sea-shroom)
+IMITATER_LAST_STAND_BANNED = (1, 8, 9, 24)
+_IMITATER_PREFIXES = ("模仿者", "模仿", "复制", "imitater:", "imitater ", "imitater_")
 SCENES_POOL = (2, 3)
 SCENES_ROOF = (4, 5)
 #: ticks a seed flies (ClickedSeedInChooser / ClickedSeedInBank: +25)
@@ -181,15 +188,35 @@ SeedSpec = Union[int, str, Any]
 
 
 def resolve_seed(seed: SeedSpec) -> int:
-    """Seed type id 0..48 from an id / name / ``PlantType`` (the Imitater id
-    48 is accepted here so :meth:`MemoryChooser.pick` can reject it with a
-    chooser-specific message)."""
+    """Seed type id 0..48 from an id / name / ``PlantType``.  A bare
+    Imitater (48) is accepted here so :meth:`MemoryChooser.pick` can say
+    what is missing; an Imitater *copy* goes through :func:`split_imitater`."""
     if isinstance(seed, int) and not isinstance(seed, bool):
         pid = int(seed)
         if not (0 <= pid < NUM_CHOSEN):
             raise ChooserError("卡类型 %d 超出 0..48" % pid)
         return pid
     return resolve_plant(seed)
+
+
+def split_imitater(seed: Any) -> Tuple[int, bool]:
+    """``(seed type, is an Imitater copy)`` of one pick.
+
+    An Imitater copy of plant ``x`` is written ``x + 49`` (the AvZ
+    convention, :data:`~pvztools.schema.enums.IMITATER_OFFSET`), ``(x, True)``,
+    or a name with a prefix: ``"模仿者寒冰菇"``, ``"复制毁灭菇"``,
+    ``"imitater:doom"``.  Everything else goes to :func:`resolve_seed`."""
+    if isinstance(seed, (tuple, list)) and len(seed) == 2:
+        return resolve_seed(seed[0]), bool(seed[1])
+    if isinstance(seed, int) and not isinstance(seed, bool) and IMITATER_OFFSET <= int(seed) < IMITATER_OFFSET + NUM_CHOSEN - 1:
+        return int(seed) - IMITATER_OFFSET, True
+    if isinstance(seed, str):
+        text = seed.strip()
+        low = text.lower()
+        for prefix in _IMITATER_PREFIXES:
+            if low.startswith(prefix) and len(text) > len(prefix):
+                return resolve_plant(text[len(prefix):].strip()), True
+    return resolve_seed(seed), False
 
 
 class ChooserError(BackendError):
@@ -550,11 +577,22 @@ class MemoryChooser:
         ``PlantType``), all in ONE remote call.  Seeds already in the bank are
         skipped; seeds not in the chooser (flying / hidden / unavailable) or
         beyond the free slots raise :class:`ChooserError` (``strict``) or
-        are skipped with a warning.  Returns the ids picked."""
+        are skipped with a warning.  Returns the ids picked.
+
+        An Imitater copy is written as :func:`split_imitater` describes
+        (``15 + 49``, ``(15, True)``, ``"模仿者毁灭菇"``) and comes back as
+        ``plant + 49``.  It is picked the way the Imitater dialog does it
+        (``conv.seed_chooser_pick_imitater``); the bank holds one Imitater."""
         self._check("选卡")
         ids: List[int] = []
+        copy: Optional[int] = None          # the plant the Imitater is asked to copy
         for t in types:
-            pid = resolve_seed(t)
+            pid, imitater = split_imitater(t)
+            if imitater:
+                if copy is not None and copy != pid:
+                    raise ChooserError("选卡：一局只能带一张模仿者（给了 %s 和 %s）"
+                                       % (plant_label(copy), plant_label(pid)))
+                copy, pid = pid, IMITATER
             if pid not in ids:
                 ids.append(pid)
         self.wait_landed()
@@ -566,7 +604,14 @@ class MemoryChooser:
             s = seeds[pid]
             problem = None
             if pid == IMITATER:
-                problem = "模仿者要通过模仿者按钮选择，内存选卡不支持"
+                if copy is None:
+                    problem = "模仿者要写明模仿谁（植物编号 + 49、(植物, True) 或「模仿者寒冰菇」）"
+                elif s.in_bank and s.imitater_type == copy:
+                    continue
+                else:
+                    problem = self._imitater_problem(ch, s, copy)
+                    if problem is None and len(picked) >= room:
+                        problem = "卡槽已满（%d 格），放不下模仿者" % self.num_packets(ch)
             elif s.in_bank:
                 continue
             elif s.state != SEED_IN_CHOOSER:
@@ -585,8 +630,12 @@ class MemoryChooser:
             return []
         batch = self._batch("chooser_pick")
         for pid in picked:
-            frag = self.conv.seed_chooser_click_seed(ch, self.seed_addr(pid, ch), in_bank=False,
-                                                     asm=batch.asm)
+            if pid == IMITATER:
+                frag = self.conv.seed_chooser_pick_imitater(ch, self.seed_addr(IMITATER, ch), copy,
+                                                            pos=self._imitater_button_pos(ch), asm=batch.asm)
+            else:
+                frag = self.conv.seed_chooser_click_seed(ch, self.seed_addr(pid, ch), in_bank=False,
+                                                         asm=batch.asm)
             batch.ops.extend(frag.ops)
         batch.ret()
         self._run(batch, "chooser_pick")
@@ -595,7 +644,37 @@ class MemoryChooser:
             missing = [p for p in picked if p not in have]
             if missing:
                 raise ChooserError("选卡后 %s 不在卡槽（现有 %s）" % (missing, have))
-        return picked
+            if IMITATER in picked:
+                got = self.chosen_seeds(ch)[IMITATER].imitater_type
+                if got != copy:
+                    raise ChooserError("选卡后模仿者模仿的是 %s，不是 %s" % (got, copy))
+        return [copy + IMITATER_OFFSET if p == IMITATER else p for p in picked]
+
+    def _imitater_button_pos(self, chooser: int) -> Optional[Tuple[int, int]]:
+        """``(mX, mY)`` of the Imitater button (where the dialog lets the
+        card fly from); ``None`` when there is no button object."""
+        btn = self._u32(chooser + CH_IMITATER_BUTTON)
+        if not btn:
+            return None
+        return self._i32(btn + 0x10), self._i32(btn + 0x14)
+
+    def _imitater_problem(self, chooser: int, seed48: ChosenSeed, copy: int) -> Optional[str]:
+        """Why the Imitater cannot be picked as a copy of ``copy`` (the
+        checks of the Imitater button and dialog), or ``None``."""
+        if seed48.in_bank:
+            return "卡槽里已经有模仿者·%s（一局只能带一张模仿者）" % plant_label(seed48.imitater_type)
+        if seed48.state not in (SEED_IN_CHOOSER, SEED_PACKET_HIDDEN):
+            return "模仿者卡还在飞（state=%d）" % seed48.state
+        if self.available(IMITATER) is False:
+            return "模仿者尚未购买"
+        if not (0 <= copy <= IMITATER_MAX_TYPE):
+            return "模仿者只能模仿前 40 种植物，不能模仿 %s" % plant_label(copy)
+        if self.available(copy) is False:
+            return "%s 尚未解锁，模仿者不能模仿" % plant_label(copy)
+        if self._u32(self.lawn() + int(self.profile.lawn_app.game_mode)) == MODE_LAST_STAND \
+                and copy in IMITATER_LAST_STAND_BANNED:
+            return "坚不可摧里模仿者不能模仿 %s" % plant_label(copy)
+        return None
 
     # -- OnStartButton warnings ----------------------------------------------------------
     def game_mode(self) -> int:

@@ -1,8 +1,9 @@
 """Authoritative timing constants (unit: cs = centisecond = 1 game tick).
 
 Sources (see docs/DESIGN.md §5.2 and docs/track-format.md §1):
-- cob CD / flight: AvZ ``dsl`` GetEffectOffset (373 land / 378 pool water rows /
-  387 roof), PvZ-Emulator cob state machine (3475 total CD)
+- cob CD / flight: 3475 and 373 / 378 / roof 373 re-derived from the GOTY exe +
+  ``reanim/CobCannon.reanim`` (see the comments below); first taken from AvZ
+  ``dsl`` GetEffectOffset and the PvZ-Emulator cob state machine
 - ice / doom activation: AvZ (night 100, day 299 incl. coffee bean), imitater +320
 - cherry / jalapeno: AvZ DSL effect offset -100 (i.e. effect 100cs after plant);
   squash: -182 (AvZ ``shorthand_240713.h`` ``W(row,col)``)
@@ -36,6 +37,12 @@ __all__ = [
     "ICE_REFREEZE_MAX",
     "CARD_CD",
     "card_cd",
+    "PLANT_COST",
+    "plant_cost",
+    "CARD_PRECHARGE",
+    "DOOM_CRATER_CS",
+    "BLAST_LADDER_REACH",
+    "DOOM_LADDER_REACH",
     "replant_interval",
     "REPLANT_EXTRA",
     "WAVE_MIN_LEN",
@@ -58,7 +65,25 @@ __all__ = [
 ]
 
 # --- cob cannon -------------------------------------------------------------
+#: 一门炮从开火到能再开火。年度版 1.2.0.1096 自查，三段都对上：
+#: - 发射 350：开火（@0x46D1F0）把状态设成 0x26、放 ``anim_shooting``，倍速 12；
+#:   ``Plant::UpdateShooting``（@0x46AC50）要等射击计数归零**且**动画放完一遍才把
+#:   状态改成 0x23。动画长度在资源包 ``reanim/CobCannon.reanim`` 里：42 帧 ÷ 12 帧/秒
+#:   = 3.5 秒 = 350。
+#: - 空膛 3000：同一处改成 0x23 时把状态倒计时设成 3000（exe 里写死）。
+#: - 充能 125：倒计时归零后（@0x4673D0）状态 0x24、放 ``anim_charge``，倍速 12，
+#:   放完一遍才转 0x25（可开火）。``anim_charge`` 15 帧 ÷ 12 = 125。
+#: 350 + 3000 + 125 = 3475，与社区实测一致。
 COB_CD = 3475
+#: 开火到落地（陆路、落点有僵尸）。年度版自查：
+#: - 开火把射击计数设成 206，``UpdateShooting`` 每拍先减 1，减到 1 那拍
+#:   ``Plant::Fire`` 出弹（弹体 0xB，竖直速度 -8，无加速度）：第 205 拍出膛。
+#: - ``Projectile__UpdateLobMotion``（@0x4754A0）：每拍先看高度是否已低于 -700，
+#:   是则把竖直速度改成 +8、挪到目标上空；8 像素/拍往上 88 拍到 -704。
+#: - 往下 8 像素/拍，高度越过 -60（落地阈值）的那一拍判定命中：再 81 拍。
+#: 205 + 88 + 81 - 1（出膛那一拍弹体已更新一次）= 373。泳池 3-4 路阈值 +40 → 378，见下。
+#: 越过 -60 后若没碰到僵尸，玉米炮弹要等高度越过 -40 才炸（同一函数里 0xB 的特判），
+#: 即落点空着时再晚 3 拍（376）——反编译读出来的，**没实测**。
 COB_FLIGHT_LAND = 373
 #: 泳池/迷雾 3-4 路：比陆地多 5 帧。来源不是"水路特殊"，而是
 #: ``Projectile__UpdateLobMotion`` @0x004754a0 里泳池行给落地阈值 ``+40.0``，
@@ -133,6 +158,7 @@ ICE_REFREEZE_MIN, ICE_REFREEZE_MAX = 300, 400
 #:
 #: 另一个边界：``SeedPacket::SetPacketType`` (0x004981d0) 开局预充，5000 档填
 #: 3500、3000 档填 2000，所以**开局首次可用**是 3501 / 2001，不适用上面的规则。
+#: 生存模式从第二轮起没有预充（见 :data:`CARD_PRECHARGE`），卡进场就能用。
 CARD_CD = {
     # --- 5000（12 项）：灰烬、大型蘑菇、全部升级植物 ---
     PlantType.CHERRY_BOMB: 5000,
@@ -232,6 +258,52 @@ def card_cd(plant: PlantType, imitating: Optional[PlantType] = None) -> int:
     if plant == PlantType.IMITATER and imitating is not None:
         return card_cd(imitating)
     return CARD_CD.get(plant, FODDER_CD)
+
+
+#: 阳光价格，逐项 dump 自年度版 1.2.0.1096 的 ``gPlantDefs.mSeedCost``（基址 0x00726978，
+#: stride 0x24，字段 +0x10），下标 = 植物编号 0..48。模仿者（48）自己那一行是 0：
+#: 模仿卡的价格是被模仿植物的价格。
+PLANT_COST = (
+    100, 50, 150, 50, 25, 175, 150, 200, 0, 25,
+    75, 75, 75, 25, 75, 125, 25, 50, 325, 25,
+    125, 100, 175, 125, 0, 25, 125, 100, 125, 125,
+    125, 100, 100, 25, 100, 75, 50, 100, 50, 300,
+    250, 150, 150, 225, 200, 50, 125, 500, 0,
+)
+#: 生存无尽（模式 11..15）里紫卡每多一株贵多少（``Board::GetCurrentPlantCost`` 0x004216d0：
+#: 表价 + 50 × 场上同种植物的株数；只对 40..47 这八种升级植物）。
+UPGRADE_SURCHARGE = 50
+_UPGRADES = frozenset(range(40, 48))
+
+
+def plant_cost(plant: PlantType, imitating: Optional[PlantType] = None, *,
+               copies_on_board: int = 0, survival_endless: bool = False) -> int:
+    """种一株要花的阳光。``imitating`` 同 :func:`card_cd`；``survival_endless`` 为真时
+    升级植物按场上已有的同种株数 ``copies_on_board`` 加价（每株 50）。"""
+    if plant == PlantType.IMITATER and imitating is not None:
+        return plant_cost(imitating, copies_on_board=copies_on_board, survival_endless=survival_endless)
+    pid = int(plant)
+    cost = PLANT_COST[pid] if 0 <= pid < len(PLANT_COST) else 0
+    if survival_endless and pid in _UPGRADES:
+        cost += UPGRADE_SURCHARGE * max(0, int(copies_on_board))
+    return cost
+
+
+#: 开局预充（``SeedPacket::SetPacketType`` 0x004981d0）：表值 -> 开局时计数器的初值。
+#: 5000 档从 3500 数起、3000 档从 2000 数起，750 档开局就能用。
+#: **生存模式里只有第一轮这样**：同一个函数先看 ``[[Board+0x178]+0x6C]``（已完成的轮数），
+#: ≥ 1 就跳过预充——无尽第 2 轮起所有卡一进场就是亮的。
+CARD_PRECHARGE = {5000: 3500, 3000: 2000}
+
+
+#: 核坑留多久：毁灭菇炸完在自己那一格放一个坑，计时器写 18000（``Plant::DoSpecial`` 毁灭菇
+#: 分支，0x0046cf2x：``AddACrater(...)->mGridItemCounter = 18000``）。坑没消之前那一格什么都种不了。
+DOOM_CRATER_CS = 18000
+#: 爆炸顺带清掉多远的梯子（``Board::KillAllZombiesInRadius`` 0x00421460 的后半段：以爆心所在的
+#: 格子为中心，行、列都在 ±N 格内的梯子全部拿掉）。樱桃、玉米炮 N = 1，毁灭菇 N = 3。
+#: 火爆辣椒不走这个函数：它直接把自己那一路的梯子全烧掉（0x0046c900）。
+BLAST_LADDER_REACH = 1
+DOOM_LADDER_REACH = 3
 
 
 # --- waves ------------------------------------------------------------------

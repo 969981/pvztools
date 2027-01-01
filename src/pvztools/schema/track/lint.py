@@ -8,7 +8,8 @@ track kind:
   cycle position, not a wave number, so only the structural checks apply:
   ``AL_BELOW_2``, ``LEN_RANGE``, ``RHYTHM_MISMATCH``, ``SIMPLIFIED_AMBIGUOUS``.
 * **pvzt** tracks additionally get the timeline checks (``COB_CD``,
-  ``CARD_CD``), the scene / target checks (``ICE_DAY_NEEDS_COFFEE``,
+  ``CARD_CD``, ``CRATER_BLOCKED``), ``LADDER_LOST`` when the ``lineup``
+  header has ladders, the scene / target checks (``ICE_DAY_NEEDS_COFFEE``,
   ``POOL_NEEDS_LILY``, ``ROOF_NO_DOOM``, ``TARGET_GRID``) and
   ``WAVE_OUT_OF_RANGE`` for selectors beyond w20.
 
@@ -25,7 +26,10 @@ from ..enums import PlantType, Scene, parse_cards
 from ..threats import hard_floor
 from ..lineup import decode_lineup_code
 from ..timing import (
+    BLAST_LADDER_REACH,
     COB_CD,
+    DOOM_CRATER_CS,
+    DOOM_LADDER_REACH,
     FINAL_WAVE_COUNTDOWN,
     FODDER_CD,
     HUGE_WAVE_MAX_LEN,
@@ -34,6 +38,7 @@ from ..timing import (
     WAVE_MIN_LEN,
     WAVE_NATURAL_MAX,
     card_cd,
+    effect_offset,
 )
 from .ast import (
     KIND_ASH,
@@ -441,6 +446,110 @@ def _check_cob_cd(track: Track, events: List[_Event], scene: Optional[Scene]) ->
     return _window_violations(cobs, COB_CD, count, "COB_CD", f"cobs ({reason})")
 
 
+# --- craters / ladders --------------------------------------------------------
+#: ops that put a plant on a cell (a cob only lands there)
+_PLANTED_KINDS = (KIND_ICE, KIND_DOOM, KIND_ASH, KIND_FODDER)
+
+
+def _op_cells(op: Op) -> List[Tuple[int, int]]:
+    """Cells ``(row, col)`` an op lands on / is planted on.  A cob's
+    fractional landing column counts as the cell its centre is in
+    (``8.0`` .. ``8.49`` -> column 8, ``8.5`` -> column 9)."""
+    if op.target is None:
+        return []
+    col = int(op.target.col + 0.5)
+    return [(int(r), col) for r in op.target.rows]
+
+
+def _plant_time(abs_cs: int, op: Op, scene: Optional[Scene]) -> int:
+    """When the card of a planted op is put down (effect minus its fuse)."""
+    if scene is None:
+        return abs_cs - 100
+    return abs_cs - effect_offset(op.kind, scene, imitater=(op.variant == "imitater"), variant=op.variant)
+
+
+def _check_craters(events: List[_Event], scene: Optional[Scene]) -> List[Diagnostic]:
+    """``CRATER_BLOCKED``: a card planted on a cell whose doom crater is still
+    there.  A crater lasts ``DOOM_CRATER_CS`` (18000) from the blast and
+    nothing can be planted on it, the next doom included: the same cell
+    takes a doom at most once per 18000 cs.  A doom that is itself blocked
+    leaves no new crater."""
+    out: List[Diagnostic] = []
+    craters: Dict[Tuple[int, Tuple[int, int]], Tuple[int, int, int]] = {}   # (segment, cell) -> (abs, wave, rel)
+    for abs_cs, wave, rel, op, seg in events:
+        if op.kind not in _PLANTED_KINDS:
+            continue
+        cells = _op_cells(op)
+        planted = _plant_time(abs_cs, op, scene)
+        blocked = False
+        for cell in cells:
+            hit = craters.get((seg, cell))
+            if hit is not None and planted < hit[0] + DOOM_CRATER_CS:
+                blocked = True
+                out.append(Diagnostic(
+                    WARNING, "CRATER_BLOCKED",
+                    f"{op.symbol} 要种在 ({cell[0]},{cell[1]})，但 w{hit[1]} {hit[2]}cs 炸出的核坑还要 "
+                    f"{hit[0] + DOOM_CRATER_CS - planted}cs 才消（核坑留 {DOOM_CRATER_CS}cs）", wave, op.symbol))
+        if op.kind == KIND_DOOM and not blocked:     # a doom that could not be planted leaves no new crater
+            for cell in cells:
+                craters[(seg, cell)] = (abs_cs, wave, rel)
+    return out
+
+
+def _lineup_ladders(track: Track, scene: Optional[Scene]) -> List[Tuple[int, int]]:
+    """Laddered cells of the track's ``lineup`` header (``[]`` when there is
+    none, it does not decode, or it is for another scene)."""
+    if track.lineup_code is None:
+        return []
+    try:
+        lineup = decode_lineup_code(track.lineup_code)
+    except ValueError:
+        return []
+    if scene is not None and lineup.scene != scene.code:
+        return []
+    return sorted((c.row, c.col) for c in lineup.cells if "ladder" in c.props)
+
+
+def _check_ladders(track: Track, events: List[_Event], scene: Optional[Scene]) -> List[Diagnostic]:
+    """``LADDER_LOST``: an explosion that takes ladders of the lineup with it.
+
+    A jalapeno burns every ladder on its row; a cherry or a cob removes the
+    ladders within 1 cell (rows and columns) of the cell its centre is in, a
+    doom within 3.  Only checked when the ``lineup`` header has ladders;
+    each distinct shot is reported once (its first wave)."""
+    ladders = _lineup_ladders(track, scene)
+    if not ladders:
+        return []
+    out: List[Diagnostic] = []
+    seen = set()
+    for _abs, wave, _rel, op, _seg in events:
+        cells = _op_cells(op)
+        if not cells:
+            continue
+        if op.kind == KIND_ASH and op.variant == "jalapeno":
+            lost = [l for l in ladders if any(l[0] == r for r, _ in cells)]
+            how = "火爆辣椒会烧掉整路的梯子"
+        elif op.kind == KIND_DOOM:
+            lost = [l for l in ladders if any(abs(l[0] - r) <= DOOM_LADDER_REACH and abs(l[1] - c) <= DOOM_LADDER_REACH
+                                              for r, c in cells)]
+            how = f"毁灭菇会清掉周围 ±{DOOM_LADDER_REACH} 格的梯子"
+        elif op.kind == KIND_COB or (op.kind == KIND_ASH and op.variant in (None, "cherry")):
+            lost = [l for l in ladders if any(abs(l[0] - r) <= BLAST_LADDER_REACH and abs(l[1] - c) <= BLAST_LADDER_REACH
+                                              for r, c in cells)]
+            how = f"{'玉米炮' if op.kind == KIND_COB else '樱桃'}会清掉落点周围 ±{BLAST_LADDER_REACH} 格的梯子"
+        else:
+            continue
+        key = (op.kind, op.variant, tuple(cells))
+        if not lost or key in seen:
+            continue
+        seen.add(key)
+        where = "、".join(f"({r},{c})" for r, c in lost)
+        out.append(Diagnostic(WARNING, "LADDER_LOST",
+                              f"{op.symbol} @ {'/'.join(str(r) for r, _ in cells)} 路 {op.target.col:g} 列：{how}，"
+                              f"阵里 {where} 的梯子保不住", wave, op.symbol))
+    return out
+
+
 # card identity: (kind, variant) -> plant whose CD applies
 _CARD_PLANT: Dict[Tuple[str, Optional[str]], PlantType] = {
     (KIND_ICE, None): PlantType.ICE_SHROOM,
@@ -630,4 +739,6 @@ def lint(track: Track, scene: Optional[str] = None,
                               "some waves have no length; CD checks are not chained across them"))
     out.extend(_check_cob_cd(track, events, sc))
     out.extend(_check_card_cd(track, events))
+    out.extend(_check_craters(events, sc))
+    out.extend(_check_ladders(track, events, sc))
     return out

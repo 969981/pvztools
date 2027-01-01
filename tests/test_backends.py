@@ -8,6 +8,7 @@ from pvztools.control import input_backend as IB
 from pvztools.control.grid import cob_target_pixels
 from pvztools.model.types import Seed
 from pvztools.modifier.safety import PermissionDenied, Safety
+from pvztools.schema.enums import PlantType
 
 DOWN, UP = 0x0201, 0x0202
 
@@ -314,3 +315,132 @@ def test_remote_backend_delegation():
 def test_input_backend_is_protocol_instance():
     be, _, _ = make()
     assert isinstance(be, B.ActionBackend) and be.mode == "input"
+
+
+# -- RemoteBackend: pay mode / roof pots (0.3.1) ----------------------------------------
+class PayBoard:
+    def __init__(self, scene, sun):
+        self.scene, self.sun = scene, sun
+
+
+class PayObserver:
+    def __init__(self, seeds=(), scene=0, sun=1000, plants=(), mode=0):
+        self._seeds, self.scene, self.sun, self._plants, self.mode = tuple(seeds), scene, sun, list(plants), mode
+
+    def seeds(self):
+        return self._seeds
+
+    def board(self):
+        return PayBoard(self.scene, self.sun)
+
+    def plants(self, include_dead=True):
+        return list(self._plants)
+
+    def game(self):
+        return type("G", (), {"mode": self.mode})()
+
+
+class PayActions:
+    def __init__(self, observer):
+        self.calls = []
+        self.observer = observer
+
+    def put_plant(self, row, col, plant, imitater=False, **kw):
+        self.calls.append((row, col, int(plant), bool(imitater)))
+        self.observer._plants.append(FakePlant(len(self.observer._plants), row - 1, col - 1, int(plant), 0))
+        return "planted"
+
+
+class PayWriter:
+    def __init__(self, observer):
+        self.observer, self.cooled = observer, []
+
+    def seed_was_planted(self, slot, cd_total):
+        self.cooled.append((slot, cd_total))
+
+    def set_sun(self, value):
+        self.observer.sun = value
+
+
+def pay_backend(**kw):
+    obs = PayObserver(**kw)
+    a = PayActions(obs)
+    w = PayWriter(obs)
+    return B.RemoteBackend(a, pay=True, writer=w), a, w, obs
+
+
+def test_remote_pay_charges_sun_and_cooldown():
+    rb, a, w, obs = pay_backend(seeds=[seed(0, 2), seed(1, 14), seed(2, 48, imit=15)], sun=400)
+    assert rb.plant_card("樱桃炸弹", 2, 9) == "planted"
+    assert (obs.sun, w.cooled, rb.spent) == (250, [(0, 5000)], 150)
+    rb.plant_card("毁灭菇", 3, 9, imitater=True)           # the Imitater card pays, at the doom's price
+    assert (obs.sun, w.cooled[-1]) == (125, (2, 5000))
+    rb.plant_card(1, 1, 1)                                  # by slot
+    assert (obs.sun, w.cooled[-1], rb.spent) == (50, (1, 5000), 350)
+    assert a.calls == [(2, 9, 2, False), (3, 9, 15, True), (1, 1, 14, False)]
+
+
+def test_remote_pay_refuses_without_planting():
+    rb, a, w, obs = pay_backend(seeds=[seed(0, 2, usable=False, cd=(100, 5000)), seed(1, 14)], sun=50)
+    with pytest.raises(B.BackendError, match="冷却"):
+        rb.plant_card("樱桃炸弹", 2, 9)
+    with pytest.raises(B.BackendError, match="阳光不够"):
+        rb.plant_card("寒冰菇", 2, 9)
+    with pytest.raises(B.BackendError, match="卡槽里没有"):
+        rb.plant_card("火爆辣椒", 2, 9)
+    with pytest.raises(B.BackendError, match="卡槽里没有"):
+        rb.plant_card("寒冰菇", 2, 9, imitater=True)       # the plain card does not pay for a copy
+    assert a.calls == [] and w.cooled == [] and obs.sun == 50
+    with pytest.raises(B.BackendError):
+        B.RemoteBackend(a, pay=True)                        # no writer
+
+
+def test_remote_pay_upgrade_price_in_survival_endless():
+    glooms = [FakePlant(i, 2, i, 42, 0) for i in range(3)]
+    rb, a, w, obs = pay_backend(seeds=[seed(0, 42, cd=(0, 5000))], sun=1000, plants=glooms, mode=13)
+    rb.plant_card(PlantType.GLOOM_SHROOM, 1, 1)
+    assert obs.sun == 1000 - (150 + 3 * 50)
+    rb2, a2, w2, obs2 = pay_backend(seeds=[seed(0, 42, cd=(0, 5000))], sun=1000, plants=list(glooms), mode=0)
+    rb2.plant_card(PlantType.GLOOM_SHROOM, 1, 1)
+    assert obs2.sun == 850
+
+
+def test_remote_roof_gets_a_pot_first():
+    obs = PayObserver(scene=4, plants=[FakePlant(0, 1, 2, 33, 0)])
+    a = PayActions(obs)
+    rb = B.RemoteBackend(a)
+    rb.plant_card("樱桃炸弹", 2, 3)       # (2,3) already has a pot
+    rb.plant_card("樱桃炸弹", 2, 4)       # bare tile: pot first
+    rb.plant_card("花盆", 5, 5)           # a pot needs no pot
+    rb.plant_card("咖啡豆", 3, 3)         # nor does a coffee bean
+    assert a.calls == [(2, 3, 2, False), (2, 4, 33, False), (2, 4, 2, False), (5, 5, 33, False), (3, 3, 35, False)]
+    a.calls.clear()
+    B.RemoteBackend(a, auto_pot=False).plant_card("樱桃炸弹", 1, 1)
+    assert a.calls == [(1, 1, 2, False)]
+    obs.scene = 2                          # pool: nothing added
+    rb.plant_card("樱桃炸弹", 1, 2)
+    assert a.calls[-1] == (1, 2, 2, False) and len(a.calls) == 2
+
+
+def test_remote_pay_roof_pot_is_paid_too():
+    rb, a, w, obs = pay_backend(seeds=[seed(0, 33), seed(1, 2)], scene=5, sun=200)
+    rb.plant_card("樱桃炸弹", 2, 9)
+    assert a.calls == [(2, 9, 33, False), (2, 9, 2, False)]
+    assert w.cooled == [(0, 750), (1, 5000)] and obs.sun == 25
+    rb2, a2, w2, obs2 = pay_backend(seeds=[seed(1, 2)], scene=5, sun=200)
+    with pytest.raises(B.BackendError, match="花盆"):
+        rb2.plant_card("樱桃炸弹", 2, 9)
+    assert a2.calls == []
+
+
+def test_game_backend_passes_pay(monkeypatch):
+    from pvztools import game as game_mod
+
+    g = game_mod.Game.__new__(game_mod.Game)
+    monkeypatch.setattr(game_mod.Game, "_need_remote", lambda self, action: None)
+    monkeypatch.setattr(game_mod.Game, "actions", property(lambda self: "ACT"))
+    monkeypatch.setattr(game_mod.Game, "_writer", property(lambda self: "WR"))
+    rb = g.backend("remote")
+    assert (rb.pay, rb.writer, rb.auto_pot) == (False, None, True)
+    rb = g.backend("remote", pay=True, auto_pot=False)
+    assert (rb.pay, rb.writer, rb.auto_pot) == (True, "WR", False)

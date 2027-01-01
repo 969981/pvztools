@@ -1260,6 +1260,11 @@
       "conv": "goty.chooser_clicked_seed_in_bank",
       "source": "decompile: ClickedSeedInBank (this=EAX, push ChosenSeed*)"
     },
+    "chooser_update_imitater_button": {
+      "rva": "0x94d40",
+      "conv": "goty.chooser_update_imitater_button",
+      "source": "decompile: called by the Imitater dialog after its pick (this=EDI); sets the button's state"
+    },
     "chooser_find_seed_in_bank": {
       "rva": "0x94490",
       "conv": "goty.chooser_find_seed_in_bank",
