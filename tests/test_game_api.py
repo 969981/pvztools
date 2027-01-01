@@ -439,6 +439,9 @@ def test_patches_enable_and_restore_on_close(rw):
     assert c.auto_collect and c.background
     c.background = False
     assert not c.background
+    assert c.no_achievements is False and c.status()["no_achievements"] is False
+    c.no_achievements = True          # the game's one achievement function returns at once
+    assert c.no_achievements is True
     rw.close()
     assert rw.session.closed
     # patches restored

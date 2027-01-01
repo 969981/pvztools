@@ -162,6 +162,10 @@ def test_mod_patch_kept_after_exit(fake_game, capsys):
     # patches do not need a level
     fake_game["make"](ui=1, in_level=False)
     assert main(["mod", "background", "on", "--patch", "--yes"]) == EXIT_OK
+    s, p = fake_game["make"](ui=1, in_level=False)
+    assert main(["mod", "no-achievements", "on", "--patch", "--yes"]) == EXIT_OK
+    site = p.patches["no_achievements"].sites[0]
+    assert s.read(site.va(p.image_base), len(site.on)) == bytes(site.on) == b"\xc2\x08\x00"
 
 
 def test_mod_not_in_level(fake_game, capsys):

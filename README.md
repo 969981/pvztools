@@ -29,6 +29,7 @@ PvZ1 (PC) automation framework — pure Python, stdlib only, `pip install` and g
 - **控制层**：键控（只向窗口投递鼠标消息）或远程调用（注入 shellcode 调游戏函数）种植 / 铲除 / 布阵 / 选卡 / 定帧发炮。
 - **执行器**：以游戏内部帧钟（cs）调度轨道，给出 planned / observed / delta 报告。
 - **名称 / 语言**：`pvztools.names` 统一解析中英官方名与社区昵称（曾哥 / 春哥 / gloom / cob）；`PVZTOOLS_LANG=zh|en` 切换提示语言。
+- **给 AI 助手的 skill**：包里自带一份说明（怎么用这个包、实机上的规矩），`pvztools skill install` 装到 `~/.claude/skills`，让 Claude Code 之类的助手直接会用。
 
 ### 安装
 
@@ -87,6 +88,7 @@ pvztools spawn show | stats 200 | reroll --remote --yes | set <字符> --write -
 pvztools mod sun 999 --write --yes                # 写内存
 pvztools mod speed 5 | no-cooldown on | free-planting on --write --yes
 pvztools mod sun-limit | auto-collect | background on --patch --yes     # 代码补丁
+pvztools mod no-achievements on --patch --yes     # 开着的时候游戏不发成就（修改器打出来的局面别记到账号上）
 pvztools plant 豌豆射手 1 1 --remote --yes        # 远程调用（选卡界面 / 关卡中）
 pvztools shovel 1 1 --remote --yes
 pvztools lineup decode <阵型码> | show 3C八炮 | place 经典四炮 --remote --yes
@@ -97,9 +99,10 @@ pvztools reactive --policy p6 --cobs 29,59 --input --yes
 pvztools play --lineup 3C八炮 --track "P4: PP|PP|PP|PP (869|869|869|869)" --cob-col 8 --remote --yes
 pvztools campaign [N|auto] --remote --yes         # 连续自动推冒险关（掉落自动拾取、戴夫对话自动过）
 pvztools chooser clear|pick 1 16 14|start|select 1,16,14 --yes
-pvztools chooser pick 15 模仿者毁灭菇 --yes        # 模仿者：「模仿者X」或 X 的编号 + 49（GOTY 1096）
+pvztools chooser pick 15 模仿者毁灭菇 --remote --yes   # --remote = 内存选卡，能选模仿者：「模仿者X」或 X 的编号 + 49（GOTY 1096）
 pvztools window info|front|calibrate
 pvztools bench-clock --seconds 10
+pvztools skill | skill show | skill install       # 给 AI 助手的 skill：看在哪 / 打印 / 装到 ~/.claude/skills
 ```
 
 退出码：0 成功，1 参数错误，2 lint 错误，3 游戏没有运行 / 不在关卡 / 版本不支持。详见 `docs/track-format.md`、`docs/lineup-format.md`、`docs/DESIGN.md`。
@@ -148,6 +151,7 @@ MIT
 - **Control layer**: plant / shovel / place lineups / pick seeds / frame-locked cob fire through either the input backend (posts mouse messages only) or remote calls (shellcode calling game functions).
 - **Executor**: schedules tracks on the game's own frame clock (cs) and reports planned / observed / delta.
 - **Names / language**: `pvztools.names` resolves official zh / en names and community nicknames (曾哥 / 春哥 / gloom / cob); `PVZTOOLS_LANG=zh|en` switches messages.
+- **A skill for AI agents**: the package ships an instruction file (how to use it, the rules for a live game); `pvztools skill install` copies it to `~/.claude/skills` so an agent such as Claude Code knows the package.
 
 ### Install
 
@@ -187,7 +191,7 @@ plant_name(47, "en"), plant_name(47, "zh", style="community")                # '
 
 ### CLI overview
 
-`pvztools doctor | scan | read | spawn | mod | plant | shovel | lineup | track | reactive | play | campaign | chooser | window | bench-clock` — see the Chinese section above for the full list; `pvztools <cmd> --help` prints localized help (`PVZTOOLS_LANG=en`).
+`pvztools doctor | scan | read | spawn | mod | plant | shovel | lineup | track | reactive | play | campaign | chooser | window | bench-clock | skill` — see the Chinese section above for the full list; `pvztools <cmd> --help` prints localized help (`PVZTOOLS_LANG=en`).
 
 Exit codes: 0 ok, 1 bad arguments, 2 lint errors, 3 game not running / not in a level / unsupported build.
 

@@ -448,6 +448,43 @@ def test_cli_chooser_and_window(cli_game, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "cleared 3" in out and "picked [1, 16]" in out and "started" in out
 
+    # --remote: the memory chooser (which can pick the Imitater), not the click chooser
+    mem = []
+
+    class MemChooser:
+        def clear_bank(self):
+            mem.append("clear")
+            return [1, 16]
+
+        def pick(self, types):
+            mem.append(("pick", types))
+            return [15, 64]
+
+        def wait_landed(self):
+            mem.append("landed")
+            return True
+
+        def bank(self):
+            return [15, 48]
+
+        def start(self, wait=5.0):
+            mem.append(("start", wait))
+            return True
+
+        def select_and_start(self, types, wait=5.0):
+            mem.append(("select", types))
+            return True
+
+    monkeypatch.setattr(Game, "memory_chooser", property(lambda self: MemChooser()))
+    assert main(["chooser", "pick", "15", "模仿者毁灭菇", "--remote"]) == EXIT_ERROR      # still needs --yes
+    assert main(["chooser", "clear", "--remote", "--yes"]) == EXIT_OK
+    assert main(["chooser", "pick", "15", "模仿者毁灭菇", "--remote", "--yes"]) == EXIT_OK
+    assert main(["chooser", "select", "15,模仿者毁灭菇", "--remote", "--yes", "--wait", "3"]) == EXIT_OK
+    assert mem == ["clear", ("pick", ["15", "模仿者毁灭菇"]), "landed", ("select", ["15", "模仿者毁灭菇"])]
+    out = capsys.readouterr().out
+    assert "cleared 2" in out and "picked [15, 64]; bank now [15, 48]" in out
+    assert len(calls) == 4                                                              # the click chooser was not used
+
     class Win:
         hwnd = 0x10
 

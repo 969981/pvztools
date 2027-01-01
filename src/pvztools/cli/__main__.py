@@ -20,6 +20,7 @@ Commands::
     pvztools spawn show [--pid N]
     pvztools mod sun <n> | speed <frame_ms> | no-cooldown on|off | sun-limit on|off
                  | auto-collect on|off | background on|off | free-planting on|off
+                 | no-achievements on|off
                  | kill-zombies      (flags: --write / --patch / --yes / --pid)
     pvztools plant <name> <row> <col> [--imitater]      --remote --yes
     pvztools shovel <row> <col>                         --remote --yes
@@ -729,8 +730,9 @@ MOD_NEEDS = {
     "sun-limit": ("patch", "修改游戏代码（阳光上限）"),
     "auto-collect": ("patch", "修改游戏代码（自动收集）"),
     "background": ("patch", "修改游戏代码（后台运行）"),
+    "no-achievements": ("patch", "修改游戏代码（不发成就）"),
 }
-PATCH_ACTIONS = ("sun-limit", "auto-collect", "background")
+PATCH_ACTIONS = ("sun-limit", "auto-collect", "background", "no-achievements")
 #: actions on the profile rather than the board: fine on the main menu
 PROFILE_ACTIONS = ("money",)
 
@@ -1266,8 +1268,14 @@ def _input_gate(args: argparse.Namespace, desc: str) -> Optional[int]:
 
 
 def cmd_chooser(args: argparse.Namespace) -> int:
+    """``pvztools chooser ...``: clicks by default; with ``--remote`` the memory
+    chooser (GOTY 1.2.0.1096), which can also pick the Imitater."""
     what = args.chooser_cmd
-    rc = _input_gate(args, "操作选卡界面 (%s)" % what)
+    memory = bool(getattr(args, "remote", False))
+    if memory:
+        rc = _remote_gate(args, "操作选卡界面 (%s)" % what)
+    else:
+        rc = _input_gate(args, "操作选卡界面 (%s)" % what)
     if rc is not None:
         return rc
 
@@ -1275,6 +1283,23 @@ def cmd_chooser(args: argparse.Namespace) -> int:
         if game.ui != 2:
             print("error: 不在选卡界面（现在在%s）" % game.ui_name, file=sys.stderr)
             return EXIT_GAME
+        if memory:
+            ch = game.memory_chooser
+            if what == "clear":
+                print("cleared %d" % len(ch.clear_bank()))
+            elif what == "pick":
+                ids = ch.pick(_split_types(args.types))
+                ch.wait_landed()
+                print("picked %s; bank now %s" % (ids, ch.bank()))
+            elif what == "start":
+                ok = ch.start(wait=args.wait)
+                print("started" if ok else "not started (ui=%s)" % game.ui_name)
+                return EXIT_OK if ok else EXIT_GAME
+            elif what == "select":
+                ok = ch.select_and_start(_split_types(args.types), wait=args.wait)
+                print("started" if ok else "not started (ui=%s)" % game.ui_name)
+                return EXIT_OK if ok else EXIT_GAME
+            return EXIT_OK
         ch = game.chooser
         if what == "clear":
             print("cleared %d" % ch.clear_bank())
@@ -1583,7 +1608,7 @@ def build_parser() -> argparse.ArgumentParser:
     _executor_flags(p)
     p.set_defaults(func=cmd_campaign)
 
-    chooser = sub.add_parser("chooser", help="选卡界面助手（--yes；投递鼠标消息）")
+    chooser = sub.add_parser("chooser", help="选卡界面助手（--yes：投递鼠标消息；加 --remote：内存选卡，可选模仿者）")
     csub = chooser.add_subparsers(dest="chooser_cmd", required=True)
     for name, hlp in (("clear", "clear the seed bank"), ("pick", "pick cards: pick 1 16 14 ..."),
                       ("start", "click Let's Rock (bank must be full)"), ("select", "clear + pick + start")):
@@ -1592,6 +1617,9 @@ def build_parser() -> argparse.ArgumentParser:
             q.add_argument("types", nargs="+", help="plant ids / names")
         if name in ("start", "select"):
             q.add_argument("--wait", type=float, default=5.0, help="seconds to wait for the level (default 5)")
+        q.add_argument("--remote", action="store_true",
+                       help="memory chooser instead of clicks (GOTY 1.2.0.1096; implies --write --patch); "
+                            "it can pick the Imitater: 模仿者寒冰菇 or the plant's id + 49")
         q.add_argument("--yes", "-y", action="store_true", help=_("help_yes"))
         q.add_argument("--pid", type=int, help=_("help_pid"))
         q.set_defaults(func=cmd_chooser)
@@ -1625,6 +1653,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("cobs", help="列出玉米加农炮（就绪 / 剩余冷却；只读）")
     p.add_argument("--pid", type=int, help=_("help_pid"))
     p.set_defaults(func=cmd_cobs)
+
+    p = sub.add_parser("skill", help="给 AI 助手用的 skill：查看 / 安装到 ~/.claude/skills (the bundled agent skill)")
+    p.set_defaults(func=cmd_skill)
+    sksub = p.add_subparsers(dest="skill_cmd")
+    q = sksub.add_parser("show", help="print the skill text")
+    q.add_argument("--lang", choices=("en", "zh"), help="language (default: PVZTOOLS_LANG / locale)")
+    q.set_defaults(func=cmd_skill)
+    q = sksub.add_parser("install", help="copy the skill into a skills folder (default ~/.claude/skills)")
+    q.add_argument("--dir", help="skills folder to install into, e.g. <project>/.claude/skills")
+    q.add_argument("--force", action="store_true", help="replace files that are there with other content")
+    q.set_defaults(func=cmd_skill)
 
     p = sub.add_parser("gui", help="图形界面（需要 pip install pvztools[gui]）")
     p.set_defaults(func=cmd_gui)
@@ -1675,7 +1714,8 @@ def build_parser() -> argparse.ArgumentParser:
                       ("free-planting", "cards cost nothing"),
                       ("sun-limit", "lift the 9990 sun cap (code patch)"),
                       ("auto-collect", "auto collect sun/coins (code patch)"),
-                      ("background", "keep running in background (code patch)")):
+                      ("background", "keep running in background (code patch)"),
+                      ("no-achievements", "the game grants no achievements while on (code patch)")):
         q = msub.add_parser(name, help=hlp)
         q.add_argument("on", type=_on, help="on|off")
         _mod_flags(q)
@@ -1784,6 +1824,44 @@ def cmd_unity_sun(args: argparse.Namespace) -> int:
     finally:
         g.close()
     return EXIT_OK if ok else EXIT_ERROR
+
+
+def cmd_skill(args: argparse.Namespace) -> int:
+    """``pvztools skill [show|install]``: the agent skill bundled with the package."""
+    from pvztools import skill as skill_mod
+    from pvztools.i18n import get_language
+
+    zh = get_language() != "en"
+    what = getattr(args, "skill_cmd", None)
+    if what == "show":
+        lang = args.lang or ("zh" if zh else "en")
+        sys.stdout.write(skill_mod.skill_text(lang))
+        return EXIT_OK
+    if what == "install":
+        try:
+            res = skill_mod.install_skill(args.dir, force=args.force)
+        except FileExistsError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return EXIT_ERROR
+        if res.written:
+            print(("已安装到 %s（%s）" if zh else "installed to %s (%s)") % (res.path, ", ".join(res.written)))
+        else:
+            print(("%s 已是这一版，没有改动" if zh else "%s is already this version; nothing written") % res.path)
+        return EXIT_OK
+    src = os.path.dirname(os.path.abspath(skill_mod.__file__))
+    if zh:
+        print("pvztools %s 自带一份给 AI 助手用的 skill（怎么用这个包、实机上的规矩）。" % __version__)
+        print("  文件：%s" % src)
+        print("  查看：pvztools skill show [--lang zh|en]")
+        print("  安装：pvztools skill install            -> %s" % (skill_mod.default_skills_dir() / skill_mod.SKILL_NAME))
+        print("        pvztools skill install --dir <项目>/.claude/skills   只给某个项目装")
+    else:
+        print("pvztools %s ships a skill for AI coding agents (how to use the package, rules for a live game)." % __version__)
+        print("  files:   %s" % src)
+        print("  show:    pvztools skill show [--lang en|zh]")
+        print("  install: pvztools skill install            -> %s" % (skill_mod.default_skills_dir() / skill_mod.SKILL_NAME))
+        print("           pvztools skill install --dir <project>/.claude/skills   for one project only")
+    return EXIT_OK
 
 
 def cmd_gui(args: argparse.Namespace) -> int:

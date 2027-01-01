@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pvztools"
-version = "0.3.1"
+version = "0.3.2"
 description = "Plants vs. Zombies (PvZ1 & mods) automation framework: memory access with signature-based address discovery, track (轨道) DSL, lineup runner."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -36,8 +36,9 @@ Issues = "https://github.com/BlueRoseMike/pvztools/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pvztools"]
-# non-.py package data: the lineup catalogue + address profiles (nothing else)
-include = ["src/pvztools/**/*.py", "src/pvztools/data/*.json", "src/pvztools/addr/profiles/*.json"]
+# non-.py package data: the lineup catalogue, address profiles and the agent skill (nothing else)
+include = ["src/pvztools/**/*.py", "src/pvztools/data/*.json", "src/pvztools/addr/profiles/*.json",
+           "src/pvztools/skill/*.md"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/pvztools", "README.md", "LICENSE", "pyproject.toml"]
